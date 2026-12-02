@@ -1260,11 +1260,29 @@ const TAREFA_PRIOR = { baixa:'Baixa', media:'Média', alta:'Alta' };
 function encIds(t){ const a=Array.isArray(t.encarregados)?t.encarregados.map(String):[]; if(t.encarregado_id && !a.includes(String(t.encarregado_id))) a.push(String(t.encarregado_id)); return a; }
 async function renderTarefas(c){
   loadingCard(c);
-  const [{data:rows},{data:profs}] = await Promise.all([
+  const [{data:rows},{data:profs},{data:results}] = await Promise.all([
     sb.from('tarefas').select('*').order('prazo',{ascending:true,nullsFirst:false}),
-    sb.from('profiles').select('id,nome,departamento').order('nome')
+    sb.from('profiles').select('id,nome,departamento').order('nome'),
+    sb.from('resultados_reuniao').select('id,titulo,data,participantes,resumo,decisoes,proximos_passos')
   ]);
   const nomeDe = id => (profs||[]).find(p=>p.id===id)?.nome || '';
+  const reuniaoDe = id => (results||[]).find(r=>r.id===id) || null;
+  const verAta = id => {
+    const r=reuniaoDe(id); if(!r){ toast('Reunião não encontrada','err'); return; }
+    const linha=(lbl,val)=> (val&&val.trim())?`<div style="margin:8px 0;font-size:13px"><b style="color:var(--navy)">${lbl}:</b> ${esc(val)}</div>`:'';
+    const semAta = !(r.resumo||'').trim() && !(r.decisoes||'').trim() && !(r.proximos_passos||'').trim();
+    openModal(`<div class="modal-h"><h3>🎙 ${esc(r.titulo)}</h3></div>
+      <div class="modal-b"><div class="card-sub" style="margin-bottom:6px">🗓 ${fmtDate(r.data)}</div>
+      ${linha('Participantes', r.participantes)}${linha('Resumo', r.resumo)}${linha('Decisões', r.decisoes)}${linha('Próximos passos', r.proximos_passos)}
+      ${semAta?'<div class="card-sub">Esta reunião ainda não tem ata gerada.</div>':''}</div>
+      <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Fechar</button></div>`);
+  };
+  const meetChip = t => {
+    if(!t.resultado_id) return t.origem==='reuniao'?'<span class="chip">🎙 da reunião</span>':'';
+    const r=reuniaoDe(t.resultado_id);
+    if(!r) return t.origem==='reuniao'?'<span class="chip">🎙 da reunião</span>':'';
+    return `<span class="chip" data-tmeet="${r.id}" style="background:var(--navy);color:#fff;cursor:pointer">🎙 ${esc(r.titulo)} · ${fmtDate(r.data)}</span>`;
+  };
   const hoje = new Date(); hoje.setHours(0,0,0,0);
   let modo = state.tarefaView || 'lista';
   c.innerHTML = `
@@ -1276,11 +1294,12 @@ async function renderTarefas(c){
       <div style="display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden">
         <button class="btn btn-sm" id="tvLista" style="border-radius:0">☰ Lista</button>
         <button class="btn btn-sm" id="tvKanban" style="border-radius:0">▦ Kanban</button>
+        <button class="btn btn-sm" id="tvReuniao" style="border-radius:0">🎙 Por reunião</button>
       </div>
     </div>
     <div id="tBody"></div>`;
   $('#addT').onclick=()=>tarefaModal(null, profs);
-  const paintView=()=>{ const l=$('#tvLista'),k=$('#tvKanban'); if(!l||!k) return; l.classList.toggle('btn-gold',modo==='lista'); l.classList.toggle('btn-ghost',modo!=='lista'); k.classList.toggle('btn-gold',modo==='kanban'); k.classList.toggle('btn-ghost',modo!=='kanban'); };
+  const paintView=()=>{ const map={lista:'#tvLista',kanban:'#tvKanban',reuniao:'#tvReuniao'}; Object.entries(map).forEach(([m,sel])=>{ const b=$(sel); if(b){ b.classList.toggle('btn-gold',modo===m); b.classList.toggle('btn-ghost',modo!==m); } }); };
   const atrasada = t => t.status!=='concluida' && t.prazo && new Date(t.prazo+'T00:00:00')<hoje;
   const prazoTxt = t => {
     if(!t.prazo) return '<span class="chip">sem prazo</span>';
@@ -1292,14 +1311,14 @@ async function renderTarefas(c){
     return `<span>🗓 ${fmtDate(t.prazo)}</span>`;
   };
   const prioChip = p => `<span class="chip" ${p==='alta'?'style="background:#fdece9;color:var(--danger)"':(p==='media'?'style="background:#fff3d6;color:#a9791b"':'style="background:#eef2f7;color:#5a6b82"')}>${TAREFA_PRIOR[p]}</span>`;
-  const card = t => {
+  const card = (t, hideMeet) => {
     const ids = encIds(t);
     const owner = t.created_by===state.profile.id || ids.includes(String(state.profile.id)) || isGer();
     const encNomes = ids.map(nomeDe).filter(Boolean).join(', ');
     return `<div class="item" ${atrasada(t)?'style="border-left:3px solid var(--danger);background:#fff6f4"':(t.status==='concluida'?'style="opacity:.72"':'')}>
       <div class="it-top"><div>
         <div class="it-title">${t.status==='concluida'?'✅ ':''}${esc(t.titulo)}</div>
-        <div class="it-meta">${depChip(t.departamento)}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:'<span class="chip">sem encarregado</span>'}${t.origem==='reuniao'?'<span class="chip">🎙 da reunião</span>':''}</div>
+        <div class="it-meta">${depChip(t.departamento)}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:'<span class="chip">sem encarregado</span>'}${hideMeet?'':meetChip(t)}</div>
       </div>${owner?`<div class="row-actions"><button class="icon-btn" data-tedit="${t.id}">✎</button><button class="icon-btn" data-tdel="${t.id}">🗑</button></div>`:''}</div>
       ${t.descricao?`<div class="it-body">${esc(t.descricao)}</div>`:''}
       ${t.andamento?`<div class="it-body" style="background:#f6f8fb;border-radius:6px;padding:6px 8px"><b>Andamento:</b> ${esc(t.andamento)}</div>`:''}
@@ -1317,6 +1336,8 @@ async function renderTarefas(c){
     box.querySelectorAll('[data-tdel]').forEach(b=>b.onclick=()=>delRow('tarefas',b.dataset.tdel,'Tarefa excluída'));
     box.querySelectorAll('[data-tst]').forEach(b=>b.onclick=()=>{ const [id,st]=b.dataset.tst.split('|'); mudarStatusTarefa(id,st); });
     box.querySelectorAll('[data-tand]').forEach(b=>b.onclick=()=>andamentoModal(rows.find(z=>z.id===b.dataset.tand)));
+    box.querySelectorAll('[data-tmeet]').forEach(b=>b.onclick=(e)=>{ e.stopPropagation(); verAta(b.dataset.tmeet); });
+    box.querySelectorAll('[data-gmeet]').forEach(b=>b.onclick=()=>verAta(b.dataset.gmeet));
   };
   const draw=()=>{
     const dep=$('#tDep').value, enc=$('#tEnc').value, st=$('#tStatus').value;
@@ -1330,6 +1351,18 @@ async function renderTarefas(c){
         const items=list.filter(t=>t.status===k);
         return `<div style="min-width:250px;flex:1"><div style="font-weight:700;color:var(--navy);margin:0 0 8px">${label} <span class="chip">${items.length}</span></div>${items.map(card).join('')||'<div class="card-sub" style="padding:8px 4px">—</div>'}</div>`;
       }).join('')}</div>`;
+    } else if(modo==='reuniao'){
+      const groups={};
+      list.forEach(t=>{ const k=(t.resultado_id&&reuniaoDe(t.resultado_id))?t.resultado_id:'__manual'; (groups[k]=groups[k]||[]).push(t); });
+      const keys=Object.keys(groups).sort((a,b)=>{ if(a==='__manual')return 1; if(b==='__manual')return -1; return String(reuniaoDe(b)?.data||'').localeCompare(String(reuniaoDe(a)?.data||'')); });
+      const grpHead=(inner,n,attr)=>`<div ${attr||''} style="display:flex;align-items:center;gap:8px;margin:16px 0 8px;padding:9px 11px;border-radius:10px;background:var(--navy);color:#fff;font-weight:800;font-size:13px${attr?';cursor:pointer':''}">${inner}<span style="margin-left:auto;background:rgba(255,255,255,.18);font-size:11px;padding:2px 9px;border-radius:999px">${n} ${n===1?'tarefa':'tarefas'}</span></div>`;
+      box.innerHTML=keys.map(k=>{
+        const items=groups[k];
+        const body=`<div style="border-left:2px solid var(--gold);margin-left:6px;padding-left:10px">${items.map(t=>card(t,true)).join('')}</div>`;
+        if(k==='__manual') return grpHead('✍ Criadas manualmente', items.length, '')+body;
+        const r=reuniaoDe(k);
+        return grpHead('🎙 '+esc(r.titulo)+' · '+fmtDate(r.data), items.length, `data-gmeet="${k}"`)+body;
+      }).join('');
     } else {
       box.innerHTML=list.map(card).join('');
     }
@@ -1337,6 +1370,7 @@ async function renderTarefas(c){
   };
   $('#tvLista').onclick=()=>{ modo='lista'; state.tarefaView=modo; draw(); };
   $('#tvKanban').onclick=()=>{ modo='kanban'; state.tarefaView=modo; draw(); };
+  $('#tvReuniao').onclick=()=>{ modo='reuniao'; state.tarefaView=modo; draw(); };
   $('#tDep').onchange=draw; $('#tEnc').onchange=draw; $('#tStatus').onchange=draw;
   draw();
 }
