@@ -212,6 +212,26 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
   .bn-item.active{color:var(--gold-d)}
   .content{padding-bottom:calc(74px + env(safe-area-inset-bottom, 0px))}
 }
+
+/* ---------- Atendimento ---------- */
+.atd-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:10px;margin-bottom:12px}
+.atd-chip{border:1px solid var(--line);background:transparent;color:inherit;border-radius:20px;
+  padding:6px 13px;white-space:nowrap;font-size:13px;cursor:pointer}
+.atd-chip.active{background:var(--gold,#1f6f4a);color:#fff;border-color:transparent}
+.atd-chip .n{opacity:.7;margin-left:5px;font-size:11px}
+.atd-conv{cursor:pointer}
+.atd-msgs{display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow-y:auto;padding:4px 2px 10px}
+.atd-b{max-width:82%;padding:8px 12px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word;
+  border:1px solid var(--line);font-size:14px}
+.atd-b .au{font-size:11px;opacity:.65;font-weight:600;margin-bottom:3px}
+.atd-b .qd{font-size:11px;opacity:.55;margin-top:4px;text-align:right}
+.atd-in{align-self:flex-start}
+.atd-out{align-self:flex-end;background:rgba(31,111,74,.14)}
+.atd-sys{align-self:center;max-width:92%;text-align:center;font-size:12.5px;opacity:.75;
+  border-style:dashed;background:transparent}
+.atd-caixa{display:flex;gap:8px;align-items:flex-end;margin-top:10px}
+.atd-caixa textarea{flex:1;resize:none;min-height:44px;max-height:140px;padding:10px 12px;
+  border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit}
 </style>
 </head>
 <body>
@@ -248,6 +268,7 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
       <button class="nav-item" data-view="resultados"><span class="ic">✎</span> Resultados</button>
       <button class="nav-item" data-view="tarefas"><span class="ic">✔</span> Tarefas</button>
       <button class="nav-item" data-view="estudos"><span class="ic">⧗</span> Estudos 2027</button>
+      <button class="nav-item" data-view="atendimento"><span class="ic">💬</span> Atendimento</button>
       <div class="nav-sec">Pessoal</div>
       <button class="nav-item" data-view="agenda"><span class="ic">🗓</span> Minha Agenda</button>
       <button class="nav-item" data-view="setor"><span class="ic">◐</span> <span id="nav-setor-label">Meu Setor</span></button>
@@ -377,6 +398,7 @@ const VIEW_META = {
   estudos:['Estudos 2027','Planejamento tributário: etapas, prazos, documentos e horas por estudo'],
   setor:['Meu Setor','Sua performance, exigências e feedbacks'],
   agenda:['Minha Agenda','Sua Google Agenda integrada — visível só para você'],
+  atendimento:['Atendimento','Conversas de WhatsApp do escritório, por setor'],
   gerencia:['Painel de Gerência','Plano estratégico e gestão da equipe'],
 };
 function go(view){
@@ -412,6 +434,7 @@ async function render(){
   if(v==='estudos') return renderEstudos(c);
   if(v==='setor') return renderSetor(c);
   if(v==='agenda') return renderAgenda(c);
+  if(v==='atendimento') return renderAtendimento(c);
   if(v==='gerencia') return renderGerencia(c);
 }
 
@@ -1846,6 +1869,260 @@ async function renderSetor(c){
   if(!(fb||[]).length) sf.innerHTML=emptyBox('Nenhum feedback registrado ainda.','💬');
   else sf.innerHTML=(fb).map(f=>`<div class="item"><div class="it-top"><div class="it-title">${esc(f.autor||'Gerência')}</div><span class="chip tp-${f.tipo}">${f.tipo}</span></div>
     <div class="it-meta"><span>🗓 ${fmtDate(f.data)}</span></div><div class="it-body">${esc(f.texto)}</div></div>`).join('');
+}
+
+/* ============================================================
+   ATENDIMENTO (WhatsApp)
+
+   A conversa, o roteamento e as permissões vivem no banco. Esta tela só
+   mostra e opera: ler, assumir, transferir, encerrar. O envio ao cliente
+   passa pela edge function "atendimento", porque as credenciais da Z-API são
+   segredos do servidor e não podem ficar no navegador.
+============================================================ */
+const ATD = { setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false };
+
+function atdNomeContato(c){
+  return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
+}
+function atdNomeSetor(id){
+  const s = ATD.setores.find(x=>x.id===id); return s ? s.nome : '—';
+}
+function atdSetoresVisiveis(){
+  if(isGer()) return ATD.setores;
+  return ATD.setores.filter(s=>s.padrao || ATD.meus.includes(s.id));
+}
+function atdHora(t){
+  if(!t) return '';
+  const d=new Date(t);
+  return d.toDateString()===new Date().toDateString() ? fmtTime(t) : fmtDateTime(t);
+}
+
+async function renderAtendimento(c){
+  loadingCard(c);
+  const uid = state.profile.id;
+
+  const [{error:erroEquipe}, {data:setores}, {data:membros}, {data:cfg}] = await Promise.all([
+    sb.rpc('garantir_equipe'),
+    sb.from('setores').select('id,nome,padrao,ordem').eq('ativo',true).order('ordem'),
+    sb.from('setor_membros').select('setor_id').eq('user_id',uid),
+    sb.from('atendimento_config').select('modo_observacao').eq('id',1).maybeSingle(),
+  ]);
+  if(erroEquipe){
+    c.innerHTML = `<div class="card"><h3>💬 Atendimento</h3>${emptyBox('Seu acesso ao atendimento não está liberado: '+esc(erroEquipe.message),'🔒')}</div>`;
+    return;
+  }
+  ATD.setores = setores||[]; ATD.meus = (membros||[]).map(m=>m.setor_id);
+  ATD.obs = !!(cfg && cfg.modo_observacao);
+
+  c.innerHTML = `
+    ${ATD.obs?`<div class="card" style="border-color:#b4541a"><b>Modo observação ligado.</b> O sistema lê e organiza, mas <b>nada é enviado ao cliente</b>.</div>`:''}
+    <div class="atd-chips" id="atd_chips"></div>
+    <div id="atd_corpo"></div>`;
+  await atdCarregar();
+  atdTempoReal();
+}
+
+async function atdCarregar(){
+  const {data,error} = await sb.from('conversas')
+    .select('id,setor_id,atendente_id,status,nao_lidas,ultima_mensagem_em,ultima_mensagem_resumo,'
+          + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,'
+          + 'contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)')
+    .neq('status','encerrada')
+    .order('ultima_mensagem_em',{ascending:false}).limit(200);
+  if(error){ toast('Não consegui ler as conversas: '+error.message,'err'); return; }
+  ATD.convs = data||[];
+
+  const ids=[...new Set(ATD.convs.map(c=>c.atendente_id).filter(Boolean))];
+  if(ids.length){
+    const {data:eq} = await sb.from('equipe').select('user_id,nome').in('user_id',ids);
+    (eq||[]).forEach(e=>ATD.nomes[e.user_id]=e.nome);
+  }
+  atdChips();
+  if(ATD.abertaId) atdAbrir(ATD.abertaId); else atdLista();
+}
+
+function atdChips(){
+  const alvo=$('#atd_chips'); if(!alvo) return;
+  const lista=[{id:'todos',nome:'Todas'},...atdSetoresVisiveis()];
+  alvo.innerHTML=lista.map(s=>{
+    const n = s.id==='todos' ? atdVisiveis().length
+            : ATD.convs.filter(c=>c.setor_id===s.id).length;
+    return `<button class="atd-chip ${ATD.setor===s.id?'active':''}" data-s="${s.id}">${esc(s.nome)}<span class="n">${n}</span></button>`;
+  }).join('');
+  alvo.querySelectorAll('[data-s]').forEach(b=>b.onclick=()=>{
+    ATD.setor=b.dataset.s; ATD.abertaId=null; atdChips(); atdLista();
+  });
+}
+
+function atdVisiveis(){
+  let itens=ATD.convs;
+  if(!isGer()){
+    const pode=new Set(atdSetoresVisiveis().map(s=>s.id));
+    itens=itens.filter(c=>pode.has(c.setor_id));
+  }
+  return itens;
+}
+
+function atdLista(){
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+  let itens=atdVisiveis();
+  if(ATD.setor!=='todos') itens=itens.filter(c=>c.setor_id===ATD.setor);
+  if(!itens.length){ alvo.innerHTML=`<div class="card">${emptyBox('Nenhuma conversa aberta aqui.','💬')}</div>`; return; }
+
+  alvo.innerHTML=`<div class="card"><h3>Conversas</h3><div class="card-sub">${itens.length} aberta(s)</div>`
+    + itens.map(c=>{
+        const marcas=[`<span class="chip">${esc(atdNomeSetor(c.setor_id))}</span>`];
+        if(c.contato && c.contato.eh_grupo) marcas.push('<span class="chip">grupo</span>');
+        marcas.push(c.atendente_id
+          ? `<span class="chip">${esc(ATD.nomes[c.atendente_id]||'em atendimento')}</span>`
+          : '<span class="chip pri-alta">sem atendente</span>');
+        if(c.verificar_setor) marcas.push('<span class="chip pri-alta">verificar setor</span>');
+        if(c.nao_lidas>0) marcas.push(`<span class="chip pri-alta">${c.nao_lidas} nova(s)</span>`);
+        return `<div class="item atd-conv" data-c="${c.id}">
+          <div class="it-top"><div class="it-title">${esc(atdNomeContato(c))}</div>
+          <span class="chip">${atdHora(c.ultima_mensagem_em)}</span></div>
+          <div class="it-body">${esc(c.ultima_mensagem_resumo||'')}</div>
+          <div class="it-meta">${marcas.join('')}</div></div>`;
+      }).join('') + `</div>`;
+  alvo.querySelectorAll('[data-c]').forEach(d=>d.onclick=()=>atdAbrir(d.dataset.c));
+}
+
+async function atdAbrir(id){
+  ATD.abertaId=id;
+  const c=ATD.convs.find(x=>x.id===id);
+  if(!c){ ATD.abertaId=null; return atdLista(); }
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+
+  const {data:msgs,error} = await sb.from('mensagens')
+    .select('id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,editada_em,apagada_pelo_cliente_em')
+    .eq('conversa_id',id).order('criado_em').limit(400);
+  if(error){ toast('Não consegui ler as mensagens: '+error.message,'err'); return; }
+
+  const souEu = c.atendente_id===state.profile.id;
+  const pistas=[atdNomeSetor(c.setor_id)];
+  if(c.contato && c.contato.eh_grupo) pistas.push('grupo');
+  if(c.origem_roteamento) pistas.push('roteado por '+c.origem_roteamento+(c.palavra_chave?` ("${c.palavra_chave}")`:''));
+  if(c.roteamento_motivo) pistas.push(esc(c.roteamento_motivo));
+
+  const acoes=[];
+  if(!c.atendente_id) acoes.push('<button class="btn btn-gold btn-sm" data-a="assumir">Assumir</button>');
+  if(souEu||isGer()) acoes.push('<button class="btn btn-ghost btn-sm" data-a="transferir">Transferir</button>');
+  if(souEu) acoes.push('<button class="btn btn-ghost btn-sm" data-a="encerrar">Encerrar</button>');
+
+  alvo.innerHTML=`<div class="card">
+    <div class="it-top" style="align-items:center;gap:10px">
+      <button class="btn btn-ghost btn-sm" data-a="voltar">← Conversas</button>
+      <div style="flex:1"><div class="it-title">${esc(atdNomeContato(c))}</div>
+      <div class="it-meta"><span>${pistas.join(' · ')}</span></div></div>
+    </div>
+    <div style="display:flex;gap:7px;flex-wrap:wrap;margin:10px 0">${acoes.join('')}</div>
+    <div class="atd-msgs" id="atd_msgs">${(msgs||[]).map(m=>{
+      if(m.direcao==='sistema') return `<div class="atd-b atd-sys">${esc(m.corpo)}</div>`;
+      const classe = m.direcao==='entrada' ? 'atd-in' : 'atd-out';
+      const autor = m.direcao==='entrada'
+        ? (m.remetente_nome?esc(m.remetente_nome):'')
+        : (m.automatica?'automática':esc(ATD.nomes[m.autor_id]||'equipe'));
+      const corpo = m.corpo ? esc(m.corpo) : ('📎 '+esc(m.midia_nome||m.tipo));
+      const extras=[]; if(m.editada_em) extras.push('editada');
+      if(m.apagada_pelo_cliente_em) extras.push('apagada pelo cliente');
+      return `<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${corpo}
+        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}</div></div>`;
+    }).join('')}</div>
+    ${souEu
+      ? `<div class="atd-caixa"><textarea id="atd_txt" rows="1" placeholder="Escreva a resposta…"></textarea>
+         <button class="btn btn-gold" id="atd_env">Enviar</button></div>`
+      : `<div class="it-body" style="text-align:center;opacity:.8">${c.atendente_id
+          ? `Em atendimento por <b>${esc(ATD.nomes[c.atendente_id]||'outra pessoa')}</b>. Para responder, a conversa precisa ser transferida para você.`
+          : 'Clique em <b>Assumir</b> para responder esta conversa.'}</div>`}
+  </div>`;
+
+  const cx=$('#atd_msgs'); if(cx) cx.scrollTop=cx.scrollHeight;
+  alvo.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>atdAcao(b.dataset.a,c));
+  const t=$('#atd_txt');
+  if(t){
+    t.oninput=()=>{t.style.height='auto';t.style.height=Math.min(t.scrollHeight,140)+'px';};
+    t.onkeydown=e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();atdEnviar();} };
+    $('#atd_env').onclick=atdEnviar;
+  }
+  if((c.nao_lidas||0)>0){
+    await sb.from('conversas').update({nao_lidas:0}).eq('id',id);
+    c.nao_lidas=0;
+  }
+}
+
+async function atdAcao(acao,c){
+  if(acao==='voltar'){ ATD.abertaId=null; return atdLista(); }
+
+  if(acao==='assumir'){
+    const {error}=await sb.from('conversas')
+      .update({atendente_id:state.profile.id,assumida_em:new Date().toISOString(),status:'em_atendimento'})
+      .eq('id',c.id).is('atendente_id',null);
+    if(error) return toast('Não consegui assumir: '+error.message,'err');
+    toast('Conversa assumida','ok'); return atdCarregar();
+  }
+
+  if(acao==='encerrar'){
+    const {error}=await sb.from('conversas')
+      .update({status:'encerrada',encerrada_em:new Date().toISOString(),
+               encerrada_por:state.profile.id,motivo_encerramento:'atendida'})
+      .eq('id',c.id);
+    if(error) return toast('Não consegui encerrar: '+error.message,'err');
+    toast('Conversa encerrada','ok'); ATD.abertaId=null; return atdCarregar();
+  }
+
+  if(acao==='transferir'){
+    const destinos=ATD.setores.filter(s=>!s.padrao && s.id!==c.setor_id);
+    const nomes=destinos.map((s,i)=>`${i+1}) ${s.nome}`).join('\n');
+    const escolha=prompt('Transferir para qual setor?\n\n'+nomes+'\n\nDigite o número:');
+    const i=parseInt(escolha,10);
+    if(!i || i<1 || i>destinos.length) return;
+    const destino=destinos[i-1];
+
+    const {error:e1}=await sb.from('transferencias').insert({
+      conversa_id:c.id, de_setor_id:c.setor_id, para_setor_id:destino.id,
+      por_user_id:state.profile.id, motivo:'transferida pelo atendimento'});
+    if(e1) return toast('Não consegui registrar a transferência: '+e1.message,'err');
+    const {error:e2}=await sb.from('conversas')
+      .update({setor_id:destino.id,atendente_id:null,assumida_em:null,status:'fila'}).eq('id',c.id);
+    if(e2) return toast('Transferência registrada, mas a conversa não mudou de setor: '+e2.message,'err');
+    await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
+      corpo:`Transferida para ${destino.nome} por ${state.profile.nome}.`,status:'sistema',automatica:true});
+    toast('Transferida para '+destino.nome,'ok');
+    return atdCarregar();
+  }
+}
+
+async function atdEnviar(){
+  const t=$('#atd_txt'); if(!t) return;
+  const texto=t.value.trim(); if(!texto||!ATD.abertaId) return;
+  const btn=$('#atd_env'); btn.disabled=true;
+  try{
+    const {data:{session}} = await sb.auth.getSession();
+    const r=await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar',{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+      body:JSON.stringify({conversa_id:ATD.abertaId,texto})
+    });
+    const resp=await r.json();
+    if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
+    t.value=''; t.style.height='auto';
+    if(resp.observacao) toast('Modo observação: registrada, NÃO enviada ao cliente','');
+    await atdCarregar();
+  }catch(err){
+    toast('A mensagem NÃO foi enviada: '+err.message,'err');
+  }finally{ btn.disabled=false; }
+}
+
+function atdTempoReal(){
+  if(ATD.canal) sb.removeChannel(ATD.canal);
+  ATD.canal = sb.channel('atendimento-tela')
+    .on('postgres_changes',{event:'INSERT',schema:'public',table:'mensagens'},()=>{
+      if(state.view==='atendimento') atdCarregar();
+    })
+    .on('postgres_changes',{event:'*',schema:'public',table:'conversas'},()=>{
+      if(state.view==='atendimento') atdCarregar();
+    })
+    .subscribe();
 }
 
 /* ============================================================
