@@ -1879,7 +1879,7 @@ async function renderSetor(c){
    passa pela edge function "atendimento", porque as credenciais da Z-API são
    segredos do servidor e não podem ficar no navegador.
 ============================================================ */
-const ATD = { setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false };
+const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30 };
 
 function atdNomeContato(c){
   return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
@@ -1916,8 +1916,16 @@ async function renderAtendimento(c){
 
   c.innerHTML = `
     ${ATD.obs?`<div class="card" style="border-color:#b4541a"><b>Modo observação ligado.</b> O sistema lê e organiza, mas <b>nada é enviado ao cliente</b>.</div>`:''}
-    <div class="atd-chips" id="atd_chips"></div>
+    <div style="display:flex;gap:7px;margin-bottom:12px">
+      <button class="subtab ${ATD.aba==='conversas'?'active':''}" data-aba="conversas">Conversas</button>
+      <button class="subtab ${ATD.aba==='relatorio'?'active':''}" data-aba="relatorio">Relatório</button>
+    </div>
+    <div class="atd-chips ${ATD.aba==='relatorio'?'hidden':''}" id="atd_chips"></div>
     <div id="atd_corpo"></div>`;
+  c.querySelectorAll('[data-aba]').forEach(b=>b.onclick=()=>{
+    ATD.aba=b.dataset.aba; ATD.abertaId=null; renderAtendimento($('#content'));
+  });
+  if(ATD.aba==='relatorio') return atdRelatorio();
   await atdCarregar();
   atdTempoReal();
 }
@@ -2176,6 +2184,143 @@ async function atdAnexar(arq){
   }catch(err){
     toast('O arquivo NÃO foi enviado: '+err.message,'err');
   }finally{ clipe.disabled=false; clipe.textContent='📎'; }
+}
+
+/* ------------------------------------------------------------------ RELATÓRIO
+   Lê vw_conversas_relatorio, que é security_invoker: cada pessoa vê o que as
+   permissões do banco deixam — o seu setor, ou tudo se for da gerência. A
+   tela não filtra nada por conta própria. */
+function mediana(v){
+  const n=v.filter(x=>x!=null&&!isNaN(x)).sort((a,b)=>a-b);
+  if(!n.length) return null;
+  const m=Math.floor(n.length/2);
+  return n.length%2 ? n[m] : (n[m-1]+n[m])/2;
+}
+function emMinutos(m){
+  if(m==null) return '—';
+  if(m<60) return Math.round(m)+' min';
+  const h=Math.floor(m/60), r=Math.round(m%60);
+  return h+'h'+(r?' '+r+'min':'');
+}
+function barra(qtd,maior){
+  const pct = maior>0 ? Math.round(qtd*100/maior) : 0;
+  return `<div style="height:6px;border-radius:4px;background:var(--line);overflow:hidden;margin-top:5px">
+    <div style="height:100%;width:${pct}%;background:var(--gold,#1f6f4a)"></div></div>`;
+}
+
+async function atdRelatorio(){
+  const alvo=$('#atd_corpo'); loadingCard(alvo);
+  const desde=new Date(Date.now()-ATD.dias*864e5).toISOString();
+
+  const [{data:linhas,error}, espera] = await Promise.all([
+    sb.from('vw_conversas_relatorio').select('*').gte('aberta_em',desde).limit(3000),
+    isGer() ? sb.rpc('conversas_em_espera') : Promise.resolve({data:[]}),
+  ]);
+  if(error){ alvo.innerHTML=`<div class="card">${emptyBox('Não consegui ler o relatório: '+esc(error.message),'📊')}</div>`; return; }
+  const L=linhas||[];
+
+  const periodo=`<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px">`
+    + [7,30,90].map(d=>`<button class="atd-chip ${ATD.dias===d?'active':''}" data-d="${d}">${d} dias</button>`).join('')
+    + `</div>`;
+
+  if(!L.length){
+    alvo.innerHTML=periodo+`<div class="card">${emptyBox('Nenhuma conversa neste período.','📊')}</div>`;
+    alvo.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{ATD.dias=+b.dataset.d;atdRelatorio();});
+    return;
+  }
+
+  const clientes=new Set(L.map(x=>x.cliente_nome||x.contato_nome||x.wa_id)).size;
+  const respondidas=L.filter(x=>x.primeira_resposta_em).length;
+  const semResposta=L.filter(x=>!x.primeira_resposta_em && x.status!=='encerrada').length;
+  const medResp=mediana(L.map(x=>x.min_primeira_resposta));
+
+  const agrupa=(campo,rotuloVazio)=>{
+    const m={};
+    L.forEach(x=>{ const k=x[campo]||rotuloVazio; (m[k]=m[k]||[]).push(x); });
+    return Object.entries(m).map(([k,v])=>({
+      nome:k, qtd:v.length,
+      med:mediana(v.map(x=>x.min_primeira_resposta)),
+      sem:v.filter(x=>!x.primeira_resposta_em).length,
+    })).sort((a,b)=>b.qtd-a.qtd);
+  };
+  const porSetor=agrupa('setor_nome','Sem setor');
+  const porPessoa=agrupa('atendente_nome','Ninguém assumiu');
+  const porOrigem=agrupa('origem_roteamento','—');
+
+  const quem={};
+  L.forEach(x=>{ const k=x.cliente_nome||x.contato_nome||x.wa_id; quem[k]=(quem[k]||0)+1; });
+  const topQuem=Object.entries(quem).sort((a,b)=>b[1]-a[1]).slice(0,12);
+
+  const maiorSetor=Math.max(...porSetor.map(x=>x.qtd));
+  const maiorPessoa=Math.max(...porPessoa.map(x=>x.qtd));
+  const maiorQuem=topQuem.length?topQuem[0][1]:0;
+
+  const ROTULO_ORIGEM={palavra_chave:'Palavra-chave',colaborador:'Nome citado',ia:'IA',triagem:'Ninguém decidiu (Triagem)',contato:'Histórico do contato',menu:'Menu'};
+
+  const esperando=(espera.data||[]);
+
+  alvo.innerHTML = periodo + `
+  <div class="grid" style="grid-template-columns:1fr">
+    <div class="card">
+      <h3>📊 Resumo</h3>
+      <div class="card-sub">Últimos ${ATD.dias} dias${isGer()?' — todos os setores':' — o seu setor'}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-top:10px">
+        <div class="item"><div class="it-title" style="font-size:24px">${L.length}</div><div class="it-meta">conversas</div></div>
+        <div class="item"><div class="it-title" style="font-size:24px">${clientes}</div><div class="it-meta">clientes diferentes</div></div>
+        <div class="item"><div class="it-title" style="font-size:24px">${emMinutos(medResp)}</div><div class="it-meta">mediana até a 1ª resposta</div></div>
+        <div class="item"><div class="it-title" style="font-size:24px">${respondidas}</div><div class="it-meta">respondidas</div></div>
+        ${semResposta?`<div class="item"><div class="it-title" style="font-size:24px;color:#b4541a">${semResposta}</div><div class="it-meta">abertas sem resposta</div></div>`:''}
+      </div>
+      <div class="it-body" style="margin-top:10px;opacity:.75">A mediana é o tempo do meio: metade dos clientes esperou menos que isso. Conta o relógio corrido, não só o horário comercial.</div>
+    </div>
+
+    ${isGer()&&esperando.length?`<div class="card" style="border-color:#b4541a">
+      <h3>⏱ Esperando agora</h3>
+      <div class="card-sub">${esperando.length} conversa(s) além do tempo configurado, em minutos de expediente</div>
+      ${esperando.slice(0,10).map(e=>{
+        const c=ATD.convs.find(x=>x.id===e.conversa_id);
+        return `<div class="item"><div class="it-top"><div class="it-title">${esc(c?atdNomeContato(c):'Conversa')}</div>
+        <span class="chip pri-alta">${emMinutos(e.minutos)}</span></div></div>`;
+      }).join('')}
+    </div>`:''}
+
+    <div class="card">
+      <h3>🏷 Por setor</h3>
+      <div class="card-sub">Quantas conversas e quanto o cliente esperou</div>
+      ${porSetor.map(x=>`<div class="item"><div class="it-top"><div class="it-title">${esc(x.nome)}</div>
+        <span class="chip">${x.qtd}</span></div>
+        <div class="it-meta"><span>1ª resposta: ${emMinutos(x.med)}</span>${x.sem?`<span class="chip pri-alta">${x.sem} sem resposta</span>`:''}</div>
+        ${barra(x.qtd,maiorSetor)}</div>`).join('')}
+    </div>
+
+    <div class="card">
+      <h3>👤 Por pessoa</h3>
+      <div class="card-sub">Quem atendeu, e quanto o cliente esperou</div>
+      ${porPessoa.map(x=>`<div class="item"><div class="it-top"><div class="it-title">${esc(x.nome)}</div>
+        <span class="chip">${x.qtd}</span></div>
+        <div class="it-meta"><span>1ª resposta: ${emMinutos(x.med)}</span></div>
+        ${barra(x.qtd,maiorPessoa)}</div>`).join('')}
+    </div>
+
+    <div class="card">
+      <h3>🧭 Como o setor foi decidido</h3>
+      <div class="card-sub">Onde o roteamento acertou sozinho e onde alguém teve que ler</div>
+      ${porOrigem.map(x=>`<div class="item"><div class="it-top">
+        <div class="it-title">${esc(ROTULO_ORIGEM[x.nome]||x.nome)}</div><span class="chip">${x.qtd}</span></div>
+        <div class="it-meta"><span>${Math.round(x.qtd*100/L.length)}% das conversas</span></div></div>`).join('')}
+      <div class="it-body" style="opacity:.75">Muita coisa em "Ninguém decidiu" quer dizer que faltam palavras-chave. Me mande essas mensagens e eu ajusto.</div>
+    </div>
+
+    <div class="card">
+      <h3>📞 Quem mais procurou</h3>
+      <div class="card-sub">Os ${topQuem.length} que mais falaram com o escritório</div>
+      ${topQuem.map(([nome,qtd])=>`<div class="item"><div class="it-top">
+        <div class="it-title">${esc(nome)}</div><span class="chip">${qtd}</span></div>
+        ${barra(qtd,maiorQuem)}</div>`).join('')}
+    </div>
+  </div>`;
+
+  alvo.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{ATD.dias=+b.dataset.d;atdRelatorio();});
 }
 
 function atdTempoReal(){
