@@ -1938,6 +1938,12 @@ async function atdCarregar(){
     (eq||[]).forEach(e=>ATD.nomes[e.user_id]=e.nome);
   }
   atdChips();
+  // Alguém do setor pode ter assumido a conversa que eu estava olhando: ela
+  // deixa de ser minha e some da lista, então a tela volta sozinha.
+  if(ATD.abertaId && !atdVisiveis().some(c=>c.id===ATD.abertaId)){
+    ATD.abertaId=null;
+    toast('A conversa que você abriu foi assumida por outra pessoa','');
+  }
   if(ATD.abertaId) atdAbrir(ATD.abertaId); else atdLista();
 }
 
@@ -1957,8 +1963,14 @@ function atdChips(){
 function atdVisiveis(){
   let itens=ATD.convs;
   if(!isGer()){
+    // Caixa compartilhada: enquanto ninguém assumiu, a conversa aparece para
+    // todo mundo do setor. Assim que alguém assume, ela some da lista dos
+    // outros e fica só com quem está atendendo — duas pessoas respondendo o
+    // mesmo cliente produzem duas versões de uma resposta. A gerência
+    // continua vendo tudo.
     const pode=new Set(atdSetoresVisiveis().map(s=>s.id));
-    itens=itens.filter(c=>pode.has(c.setor_id));
+    itens=itens.filter(c=>pode.has(c.setor_id)
+      && (!c.atendente_id || c.atendente_id===state.profile.id));
   }
   return itens;
 }
@@ -2006,8 +2018,12 @@ async function atdAbrir(id){
 
   const acoes=[];
   if(!c.atendente_id) acoes.push('<button class="btn btn-gold btn-sm" data-a="assumir">Assumir</button>');
+  // A gerência pode tomar para si uma conversa que já está com alguém. Fica
+  // registrado na conversa quem tirou de quem: tomar sem deixar rastro é o
+  // que a regra de dono existe para impedir.
+  else if(isGer() && !souEu) acoes.push('<button class="btn btn-ghost btn-sm" data-a="assumir">Assumir para mim</button>');
   if(souEu||isGer()) acoes.push('<button class="btn btn-ghost btn-sm" data-a="transferir">Transferir</button>');
-  if(souEu) acoes.push('<button class="btn btn-ghost btn-sm" data-a="encerrar">Encerrar</button>');
+  if(souEu||isGer()) acoes.push('<button class="btn btn-ghost btn-sm" data-a="encerrar">Encerrar</button>');
 
   alvo.innerHTML=`<div class="card">
     <div class="it-top" style="align-items:center;gap:10px">
@@ -2054,10 +2070,22 @@ async function atdAcao(acao,c){
   if(acao==='voltar'){ ATD.abertaId=null; return atdLista(); }
 
   if(acao==='assumir'){
-    const {error}=await sb.from('conversas')
+    const anterior = c.atendente_id;
+    if(anterior && anterior!==state.profile.id){
+      const quem = ATD.nomes[anterior] || 'outra pessoa';
+      if(!confirm(`Esta conversa está com ${quem}. Assumir para você?\n\nFica registrado na conversa que você tirou dela.`)) return;
+    }
+    let q = sb.from('conversas')
       .update({atendente_id:state.profile.id,assumida_em:new Date().toISOString(),status:'em_atendimento'})
-      .eq('id',c.id).is('atendente_id',null);
+      .eq('id',c.id);
+    if(!anterior) q = q.is('atendente_id',null);   // evita dois assumirem ao mesmo tempo
+    const {error}=await q;
     if(error) return toast('Não consegui assumir: '+error.message,'err');
+    if(anterior && anterior!==state.profile.id){
+      await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
+        corpo:`${state.profile.nome} assumiu a conversa, que estava com ${ATD.nomes[anterior]||'outra pessoa'}.`,
+        status:'sistema',automatica:true});
+    }
     toast('Conversa assumida','ok'); return atdCarregar();
   }
 
