@@ -1918,14 +1918,16 @@ async function renderAtendimento(c){
     ${ATD.obs?`<div class="card" style="border-color:#b4541a"><b>Modo observação ligado.</b> O sistema lê e organiza, mas <b>nada é enviado ao cliente</b>.</div>`:''}
     <div style="display:flex;gap:7px;margin-bottom:12px">
       <button class="subtab ${ATD.aba==='conversas'?'active':''}" data-aba="conversas">Conversas</button>
+      <button class="subtab ${ATD.aba==='contatos'?'active':''}" data-aba="contatos">Contatos</button>
       <button class="subtab ${ATD.aba==='relatorio'?'active':''}" data-aba="relatorio">Relatório</button>
     </div>
-    <div class="atd-chips ${ATD.aba==='relatorio'?'hidden':''}" id="atd_chips"></div>
+    <div class="atd-chips ${ATD.aba==='conversas'?'':'hidden'}" id="atd_chips"></div>
     <div id="atd_corpo"></div>`;
   c.querySelectorAll('[data-aba]').forEach(b=>b.onclick=()=>{
     ATD.aba=b.dataset.aba; ATD.abertaId=null; renderAtendimento($('#content'));
   });
   if(ATD.aba==='relatorio') return atdRelatorio();
+  if(ATD.aba==='contatos') return atdContatos();
   await atdCarregar();
   atdTempoReal();
 }
@@ -2184,6 +2186,76 @@ async function atdAnexar(arq){
   }catch(err){
     toast('O arquivo NÃO foi enviado: '+err.message,'err');
   }finally{ clipe.disabled=false; clipe.textContent='📎'; }
+}
+
+/* ------------------------------------------------------------------ CONTATOS
+   A agenda do escritório: quem está cadastrado, quem é grupo, de que empresa.
+   Daqui a equipe também puxa conversa — cobrar documento, avisar de prazo.
+   Criar conversa passa pela função iniciar_conversa no banco, porque conversa
+   normalmente nasce de mensagem do cliente e o roteamento decide o setor. */
+async function atdContatos(busca){
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+  const termo=(busca!==undefined?busca:(ATD.busca||'')).trim();
+  ATD.busca=termo;
+
+  let q = sb.from('contatos')
+    .select('id,nome,nome_perfil,wa_id,eh_grupo,cliente_id,cliente:clientes(nome)')
+    .order('nome',{nullsFirst:false}).limit(60);
+  if(termo) q = q.or(`nome.ilike.%${termo}%,nome_perfil.ilike.%${termo}%,wa_id.ilike.%${termo}%`);
+  const {data,error} = await q;
+
+  if(ATD.totalContatos===undefined){
+    const {count} = await sb.from('contatos').select('id',{count:'exact',head:true});
+    ATD.totalContatos = count||0;
+  }
+
+  const abertas={};
+  ATD.convs.forEach(c=>{ if(c.contato) abertas[c.contato.id]=c.id; });
+
+  alvo.innerHTML = `
+    <div class="card">
+      <h3>📒 Contatos</h3>
+      <div class="card-sub">A agenda do escritório. Procure pelo nome ou pelo número.</div>
+      <input id="atd_busca" placeholder="Procurar contato…" value="${esc(termo)}"
+        style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;
+               background:transparent;color:inherit;font:inherit;margin:10px 0">
+      <div id="atd_lista_ct"></div>
+    </div>`;
+
+  const lista=$('#atd_lista_ct');
+  if(error){ lista.innerHTML=emptyBox('Não consegui ler os contatos: '+esc(error.message),'📒'); }
+  else if(!(data||[]).length){
+    lista.innerHTML=emptyBox(termo?'Nenhum contato com esse nome.':'Nenhum contato cadastrado ainda.','📒');
+  } else {
+    lista.innerHTML=(data).map(ct=>{
+      const nome = ct.nome || ct.nome_perfil || ct.wa_id;
+      const marcas=[];
+      if(ct.eh_grupo) marcas.push('<span class="chip">grupo</span>');
+      else marcas.push(`<span class="chip">${esc(ct.wa_id)}</span>`);
+      if(ct.cliente && ct.cliente.nome) marcas.push(`<span class="chip">${esc(ct.cliente.nome)}</span>`);
+      const temConversa = abertas[ct.id];
+      return `<div class="item"><div class="it-top">
+        <div><div class="it-title">${esc(nome)}</div>
+        <div class="it-meta">${marcas.join('')}</div></div>
+        <button class="btn ${temConversa?'btn-ghost':'btn-gold'} btn-sm" data-ct="${ct.id}">
+          ${temConversa?'Abrir conversa':'Iniciar conversa'}</button>
+      </div></div>`;
+    }).join('')
+    + (data.length>=60?`<div class="it-body" style="opacity:.7">Mostrando os 60 primeiros. Use a busca para achar o resto — são ${ATD.totalContatos||'centenas'} no total.</div>`:'');
+  }
+
+  const inp=$('#atd_busca');
+  let t=null;
+  inp.oninput=()=>{ clearTimeout(t); t=setTimeout(()=>atdContatos(inp.value),350); };
+  inp.focus();
+  lista.querySelectorAll('[data-ct]').forEach(b=>b.onclick=()=>atdIniciar(b.dataset.ct));
+}
+
+async function atdIniciar(contatoId){
+  const {data:conversaId,error} = await sb.rpc('iniciar_conversa',{_contato_id:contatoId});
+  if(error) return toast('Não consegui abrir a conversa: '+error.message,'err');
+  ATD.aba='conversas'; ATD.abertaId=conversaId;
+  await renderAtendimento($('#content'));
 }
 
 /* ------------------------------------------------------------------ RELATÓRIO
