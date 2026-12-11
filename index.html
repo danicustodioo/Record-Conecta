@@ -2045,8 +2045,12 @@ async function atdAbrir(id){
         <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}</div></div>`;
     }).join('')}</div>
     ${souEu
-      ? `<div class="atd-caixa"><textarea id="atd_txt" rows="1" placeholder="Escreva a resposta…"></textarea>
-         <button class="btn btn-gold" id="atd_env">Enviar</button></div>`
+      ? `<div class="atd-caixa">
+           <input type="file" id="atd_arq" class="hidden"
+             accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.xml">
+           <button class="btn btn-ghost" id="atd_clipe" title="Enviar arquivo">📎</button>
+           <textarea id="atd_txt" rows="1" placeholder="Escreva a resposta…"></textarea>
+           <button class="btn btn-gold" id="atd_env">Enviar</button></div>`
       : `<div class="it-body" style="text-align:center;opacity:.8">${c.atendente_id
           ? `Em atendimento por <b>${esc(ATD.nomes[c.atendente_id]||'outra pessoa')}</b>. Para responder, a conversa precisa ser transferida para você.`
           : 'Clique em <b>Assumir</b> para responder esta conversa.'}</div>`}
@@ -2059,6 +2063,8 @@ async function atdAbrir(id){
     t.oninput=()=>{t.style.height='auto';t.style.height=Math.min(t.scrollHeight,140)+'px';};
     t.onkeydown=e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();atdEnviar();} };
     $('#atd_env').onclick=atdEnviar;
+    $('#atd_clipe').onclick=()=>$('#atd_arq').click();
+    $('#atd_arq').onchange=e=>{ const f=e.target.files[0]; if(f) atdAnexar(f); e.target.value=''; };
   }
   if((c.nao_lidas||0)>0){
     await sb.from('conversas').update({nao_lidas:0}).eq('id',id);
@@ -2139,6 +2145,37 @@ async function atdEnviar(){
   }catch(err){
     toast('A mensagem NÃO foi enviada: '+err.message,'err');
   }finally{ btn.disabled=false; }
+}
+
+/* Envia arquivo: guia, boleto, holerite, balancete, foto de documento.
+   O texto que estiver escrito na caixa vai como legenda. */
+async function atdAnexar(arq){
+  if(!ATD.abertaId) return;
+  if(arq.size > 10*1024*1024)
+    return toast(`O arquivo tem ${(arq.size/1048576).toFixed(1)} MB e o limite é 10 MB`,'err');
+
+  const clipe=$('#atd_clipe'); const txt=$('#atd_txt');
+  const legenda = txt ? txt.value.trim() : '';
+  clipe.disabled=true; clipe.textContent='…';
+  try{
+    const dados = await new Promise((ok,err)=>{
+      const r=new FileReader(); r.onload=()=>ok(r.result); r.onerror=()=>err(new Error('não consegui ler o arquivo'));
+      r.readAsDataURL(arq);
+    });
+    const {data:{session}} = await sb.auth.getSession();
+    const r = await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar-anexo',{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+      body:JSON.stringify({conversa_id:ATD.abertaId,nome:arq.name,mime:arq.type,dados,legenda})
+    });
+    const resp=await r.json();
+    if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
+    if(txt){ txt.value=''; txt.style.height='auto'; }
+    toast(resp.observacao?'Modo observação: registrado, NÃO enviado':'Arquivo enviado','ok');
+    await atdCarregar();
+  }catch(err){
+    toast('O arquivo NÃO foi enviado: '+err.message,'err');
+  }finally{ clipe.disabled=false; clipe.textContent='📎'; }
 }
 
 function atdTempoReal(){
