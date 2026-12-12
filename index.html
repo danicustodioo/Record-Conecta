@@ -239,6 +239,8 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
   border-left:3px solid var(--gold,#b8903f);padding:6px 8px;margin-top:10px;font-size:13px;
   background:rgba(127,127,127,.08);border-radius:0 8px 8px 0}
 .atd-anexo{margin-top:6px}
+.atd-divisor{display:flex;align-items:center;gap:10px;margin:14px 0 8px;opacity:.65;font-size:11px}
+.atd-divisor::before,.atd-divisor::after{content:'';flex:1;height:1px;background:var(--line,#ddd)}
 .atd-quadro{display:grid;grid-template-columns:repeat(4,minmax(190px,1fr));gap:10px;overflow-x:auto;
   padding-bottom:6px}
 .atd-col{background:rgba(127,127,127,.06);border-radius:12px;padding:10px;min-width:190px}
@@ -2092,10 +2094,33 @@ async function atdAbrir(id){
   if(!c){ ATD.abertaId=null; return ATD.modo==='quadro'?atdQuadro():atdLista(); }
   const alvo=$('#atd_corpo'); if(!alvo) return;
 
-  const {data:msgs,error} = await sb.from('mensagens')
-    .select('id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
-    .eq('conversa_id',id).order('criado_em').limit(400);
+  // A conversa com o cliente é uma só, como no WhatsApp. Por dentro o sistema
+  // separa por atendimento — é isso que permite fila, dono e encerramento —,
+  // mas quem abre tem de ver tudo o que já foi dito com aquela pessoa. Abrir
+  // só o atendimento de hoje é obrigar a equipe a responder sem saber o que
+  // foi combinado ontem, que é exatamente o que o escritório quer evitar.
+  const contatoId = c.contato && c.contato.id;
+  let idsConversa = [id];
+  let conversasDoContato = {};
+  if(contatoId){
+    const {data:outras} = await sb.from('conversas')
+      .select('id,aberta_em,encerrada_em,status,setor_id')
+      .eq('contato_id',contatoId).order('aberta_em',{ascending:false}).limit(30);
+    if(outras && outras.length){
+      idsConversa = outras.map(x=>x.id);
+      outras.forEach(x=>{ conversasDoContato[x.id]=x; });
+      if(!idsConversa.includes(id)) idsConversa.push(id);
+    }
+  }
+
+  const {data:crus,error} = await sb.from('mensagens')
+    .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
+    .in('conversa_id',idsConversa)
+    .order('criado_em',{ascending:false}).limit(300);
   if(error){ toast('Não consegui ler as mensagens: '+error.message,'err'); return; }
+  // Veio do mais novo para o mais antigo por causa do limite — na tela, o
+  // histórico lê de cima para baixo.
+  const msgs=(crus||[]).slice().reverse();
 
   const souEu = c.atendente_id===state.profile.id;
   const pistas=[atdNomeSetor(c.setor_id)];
@@ -2121,8 +2146,18 @@ async function atdAbrir(id){
       <div class="it-meta"><span>${pistas.join(' · ')}</span></div></div>
     </div>
     <div style="display:flex;gap:7px;flex-wrap:wrap;margin:10px 0">${acoes.join('')}</div>
-    <div class="atd-msgs" id="atd_msgs">${(msgs||[]).map(m=>{
-      if(m.direcao==='sistema') return `<div class="atd-b atd-sys">${esc(m.corpo)}</div>`;
+    <div class="atd-msgs" id="atd_msgs">${(()=>{ let atual=null; return (msgs||[]).map(m=>{
+      // Marca onde um atendimento termina e outro começa. Sem isso o histórico
+      // vira um bloco só e ninguém sabe o que foi tratado em que dia.
+      let divisor='';
+      if(m.conversa_id && m.conversa_id!==atual){
+        atual=m.conversa_id;
+        const cv=conversasDoContato[m.conversa_id];
+        const quando = cv && cv.aberta_em ? fmtDateTime(cv.aberta_em) : atdHora(m.criado_em);
+        const setor = cv ? atdNomeSetor(cv.setor_id) : '';
+        divisor = `<div class="atd-divisor"><span>${m.conversa_id===id?'Atendimento atual':'Atendimento de '+quando}${setor?' · '+esc(setor):''}</span></div>`;
+      }
+      if(m.direcao==='sistema') return divisor+`<div class="atd-b atd-sys">${esc(m.corpo)}</div>`;
       const classe = m.direcao==='entrada' ? 'atd-in' : 'atd-out';
       const autor = m.direcao==='entrada'
         ? (m.remetente_nome?esc(m.remetente_nome):'')
@@ -2146,11 +2181,13 @@ async function atdAbrir(id){
       // Citação: em conversa longa, e principalmente em grupo, a resposta sem
       // citação não diz a que se refere. Ela viaja até o WhatsApp do cliente.
       const cit = m.responde_a ? `<div class="atd-cit">${esc((m.responde_a.corpo||m.responde_a.midia_nome||'anexo').slice(0,120))}</div>` : '';
-      const citar = (m.direcao==='entrada' && souEu)
+      // Citar só vale no atendimento atual: a citação viaja para o WhatsApp do
+      // cliente, e o servidor recusa citar mensagem de outro atendimento.
+      const citar = (m.direcao==='entrada' && souEu && m.conversa_id===id)
         ? `<button class="atd-citar" data-citar="${m.id}" title="Responder citando">↩</button>` : '';
-      return `<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${cit}${texto}${anexo}
+      return divisor+`<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${cit}${texto}${anexo}
         <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${atdEntrega(m)}${citar}</div></div>`;
-    }).join('')}</div>
+    }).join(''); })()}</div>
     ${encerrada
       ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — reabra para responder.</div>`
       : souEu
