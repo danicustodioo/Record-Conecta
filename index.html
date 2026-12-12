@@ -1919,6 +1919,7 @@ async function renderAtendimento(c){
     <div style="display:flex;gap:7px;margin-bottom:12px">
       <button class="subtab ${ATD.aba==='conversas'?'active':''}" data-aba="conversas">Conversas</button>
       <button class="subtab ${ATD.aba==='contatos'?'active':''}" data-aba="contatos">Contatos</button>
+      ${isGer()?`<button class="subtab ${ATD.aba==='conexao'?'active':''}" data-aba="conexao">Conexão</button>`:''}
       <button class="subtab ${ATD.aba==='relatorio'?'active':''}" data-aba="relatorio">Relatório</button>
     </div>
     <div class="atd-chips ${ATD.aba==='conversas'?'':'hidden'}" id="atd_chips"></div>
@@ -1928,6 +1929,7 @@ async function renderAtendimento(c){
   });
   if(ATD.aba==='relatorio') return atdRelatorio();
   if(ATD.aba==='contatos') return atdContatos();
+  if(ATD.aba==='conexao')  return atdConexao();
   await atdCarregar();
   atdTempoReal();
 }
@@ -2334,6 +2336,95 @@ async function atdIniciar(contatoId){
   if(error) return toast('Não consegui abrir a conversa: '+error.message,'err');
   ATD.aba='conversas'; ATD.abertaId=conversaId;
   await renderAtendimento($('#content'));
+}
+
+/* ------------------------------------------------------------------ CONEXÃO
+   Ver se o WhatsApp caiu, parear um número novo e reiniciar a conexão sem
+   entrar no painel da Z-API com a senha da conta. É a falha que para o
+   escritório inteiro, e até aqui dependia de uma pessoa só ter o acesso.
+   Reiniciar e desconectar derrubam o atendimento de todos, então a aba e as
+   chamadas são da gestão — a função confere isso no banco, não aqui. */
+async function atdConexao(acao){
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+  if(!isGer()){ alvo.innerHTML=emptyBox('Só a gestão vê a conexão.','🔌'); return; }
+  loadingCard(alvo);
+
+  let r;
+  try{
+    const {data:{session}} = await sb.auth.getSession();
+    const resp = await fetch(SUPABASE_URL+'/functions/v1/atendimento/conexao',{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+      body:JSON.stringify({acao:acao||'estado'})
+    });
+    r = await resp.json();
+    if(!resp.ok) throw new Error(r && r.erro ? r.erro : ('erro '+resp.status));
+  }catch(err){
+    alvo.innerHTML=`<div class="card"><h3>🔌 Conexão</h3>${emptyBox('Não consegui falar com a Z-API: '+esc(err.message),'🔌')}
+      <button class="btn btn-ghost btn-sm" id="cx_re">Tentar de novo</button></div>`;
+    $('#cx_re').onclick=()=>atdConexao();
+    return;
+  }
+
+  if(acao==='reiniciar'||acao==='desconectar'){
+    toast(acao==='reiniciar'?'Reinício pedido à Z-API':'Desconectado. Leia o QR para conectar de novo','');
+    return atdConexao();
+  }
+
+  if(acao==='qr'){
+    alvo.innerHTML=`<div class="card"><h3>🔌 Conectar um número</h3>
+      ${r.qr
+        ? `<div class="card-sub">Abra o WhatsApp no celular → Aparelhos conectados → Conectar aparelho, e aponte para o código. O código vale poucos segundos: se expirar, peça outro.</div>
+           <img src="${r.qr.startsWith('data:')?r.qr:'data:image/png;base64,'+r.qr}" alt="QR Code" style="width:100%;max-width:300px;border-radius:12px;background:#fff;padding:10px">`
+        : emptyBox('Sem QR Code agora: '+esc(r.motivo||'a instância já está conectada. Para trocar de número, desconecte primeiro.'),'📷')}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+        <button class="btn btn-gold btn-sm" id="cx_qr">Pedir outro código</button>
+        <button class="btn btn-ghost btn-sm" id="cx_volta">← Voltar</button></div></div>`;
+    $('#cx_qr').onclick=()=>atdConexao('qr');
+    $('#cx_volta').onclick=()=>atdConexao();
+    return;
+  }
+
+  const ok = r.conectado && r.celular_conectado;
+  const selo = ok
+    ? '<span class="chip" style="background:#e6f5ee;color:var(--ok)">✓ conectada</span>'
+    : `<span class="chip pri-alta">${r.conectado?'celular desconectado':'fora do ar'}</span>`;
+  // A Z-API devolve "You are already connected" no campo de erro quando está
+  // tudo certo. Mostrar isso como erro assustaria sem motivo.
+  const avisoReal = (r.aviso && !/already connected/i.test(r.aviso)) ? r.aviso : null;
+
+  alvo.innerHTML=`<div class="card">
+    <h3>🔌 Conexão do WhatsApp</h3>
+    <div class="card-sub">O número por onde o atendimento entra e sai.</div>
+    <div class="item"><div class="it-top">
+      <div style="display:flex;gap:10px;align-items:center">
+        ${r.foto?`<img src="${r.foto}" alt="" style="width:44px;height:44px;border-radius:50%;object-fit:cover">`:''}
+        <div><div class="it-title">${esc(r.nome||'sem nome de perfil')}</div>
+        <div class="it-meta">${r.numero?esc(atdTelefone(r.numero)):'número não informado'}</div></div>
+      </div>${selo}
+    </div></div>
+    ${avisoReal?`<div class="it-body" style="color:var(--err)">${esc(avisoReal)}</div>`:''}
+    ${ok?'':'<div class="it-body">Enquanto está assim, nenhuma mensagem entra nem sai. Reinicie; se não voltar, desconecte e leia o QR Code de novo.</div>'}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button class="btn btn-ghost btn-sm" id="cx_re">↻ Atualizar</button>
+      <button class="btn btn-ghost btn-sm" id="cx_rest">⟳ Reiniciar conexão</button>
+      <button class="btn btn-gold btn-sm" id="cx_qr">📷 Conectar um número</button>
+      <button class="btn btn-ghost btn-sm" id="cx_desc" style="color:var(--err)">Desconectar</button>
+    </div>
+    <div class="it-meta" style="margin-top:10px">Reiniciar e desconectar valem para o escritório inteiro: enquanto a conexão estiver fora, ninguém recebe nem responde.</div>
+  </div>`;
+  $('#cx_re').onclick=()=>atdConexao();
+  $('#cx_rest').onclick=()=>atdConexao('reiniciar');
+  $('#cx_qr').onclick=()=>atdConexao('qr');
+  $('#cx_desc').onclick=()=>{
+    if(confirm('Desconectar o WhatsApp do atendimento?\n\nNinguém recebe nem responde até alguém ler o QR Code de novo.')) atdConexao('desconectar');
+  };
+}
+
+function atdTelefone(n){
+  const d=String(n).replace(/\D/g,'');
+  const m=d.match(/^55(\d{2})(\d{4,5})(\d{4})$/);
+  return m?`(${m[1]}) ${m[2]}-${m[3]}`:d;
 }
 
 /* ------------------------------------------------------------------ RELATÓRIO
