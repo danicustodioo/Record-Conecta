@@ -230,6 +230,15 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
 .atd-sys{align-self:center;max-width:92%;text-align:center;font-size:12.5px;opacity:.75;
   border-style:dashed;background:transparent}
 .atd-caixa{display:flex;gap:8px;align-items:flex-end;margin-top:10px}
+.atd-cit{border-left:3px solid currentColor;opacity:.7;padding:2px 0 2px 8px;margin-bottom:5px;
+  font-size:12px;white-space:pre-wrap}
+.atd-citar{background:none;border:0;cursor:pointer;color:inherit;opacity:.55;font-size:13px;
+  padding:0 0 0 8px}
+.atd-citar:hover{opacity:1}
+.atd-citando{display:flex;align-items:center;gap:8px;justify-content:space-between;
+  border-left:3px solid var(--gold,#b8903f);padding:6px 8px;margin-top:10px;font-size:13px;
+  background:rgba(127,127,127,.08);border-radius:0 8px 8px 0}
+.atd-anexo{margin-top:6px}
 .atd-caixa textarea{flex:1;resize:none;min-height:44px;max-height:140px;padding:10px 12px;
   border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit}
 </style>
@@ -1879,7 +1888,7 @@ async function renderSetor(c){
    passa pela edge function "atendimento", porque as credenciais da Z-API são
    segredos do servidor e não podem ficar no navegador.
 ============================================================ */
-const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{} };
+const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null };
 
 function atdNomeContato(c){
   return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
@@ -2035,7 +2044,7 @@ async function atdAbrir(id){
   const alvo=$('#atd_corpo'); if(!alvo) return;
 
   const {data:msgs,error} = await sb.from('mensagens')
-    .select('id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em')
+    .select('id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
     .eq('conversa_id',id).order('criado_em').limit(400);
   if(error){ toast('Não consegui ler as mensagens: '+error.message,'err'); return; }
 
@@ -2083,14 +2092,24 @@ async function atdAbrir(id){
       }
       const extras=[]; if(m.editada_em) extras.push('editada');
       if(m.apagada_pelo_cliente_em) extras.push('apagada pelo cliente');
-      return `<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${texto}${anexo}
-        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${atdEntrega(m)}</div></div>`;
+      // Citação: em conversa longa, e principalmente em grupo, a resposta sem
+      // citação não diz a que se refere. Ela viaja até o WhatsApp do cliente.
+      const cit = m.responde_a ? `<div class="atd-cit">${esc((m.responde_a.corpo||m.responde_a.midia_nome||'anexo').slice(0,120))}</div>` : '';
+      const citar = (m.direcao==='entrada' && souEu)
+        ? `<button class="atd-citar" data-citar="${m.id}" title="Responder citando">↩</button>` : '';
+      return `<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${cit}${texto}${anexo}
+        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${atdEntrega(m)}${citar}</div></div>`;
     }).join('')}</div>
     ${souEu
-      ? `<div class="atd-caixa">
+      ? `${ATD.citando?`<div class="atd-citando"><div>↩ ${esc(ATD.citando.resumo)}</div>
+             <button class="btn btn-ghost btn-sm" id="atd_descitar">✕</button></div>`:''}
+         <div id="atd_rapidas"></div>
+         <div class="atd-caixa">
            <input type="file" id="atd_arq" class="hidden"
              accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.xml">
            <button class="btn btn-ghost" id="atd_clipe" title="Enviar arquivo">📎</button>
+           <button class="btn btn-ghost" id="atd_rap" title="Respostas prontas">⚡</button>
+           <button class="btn btn-ghost" id="atd_mic" title="Gravar áudio">🎤</button>
            <textarea id="atd_txt" rows="1" placeholder="Escreva a resposta…"></textarea>
            <button class="btn btn-gold" id="atd_env">Enviar</button></div>`
       : `<div class="it-body" style="text-align:center;opacity:.8">${c.atendente_id
@@ -2113,7 +2132,15 @@ async function atdAbrir(id){
     $('#atd_env').onclick=atdEnviar;
     $('#atd_clipe').onclick=()=>$('#atd_arq').click();
     $('#atd_arq').onchange=e=>{ const f=e.target.files[0]; if(f) atdAnexar(f); e.target.value=''; };
+    $('#atd_rap').onclick=()=>atdRapidas(c);
+    $('#atd_mic').onclick=()=>atdGravar(c);
+    const dc=$('#atd_descitar'); if(dc) dc.onclick=()=>{ ATD.citando=null; atdAbrir(id); };
   }
+  alvo.querySelectorAll('[data-citar]').forEach(b=>b.onclick=()=>{
+    const m=(msgs||[]).find(x=>x.id===b.dataset.citar); if(!m) return;
+    ATD.citando={id:m.id, resumo:(m.corpo||m.midia_nome||'anexo').slice(0,90)};
+    atdAbrir(id);
+  });
   if((c.nao_lidas||0)>0){
     await sb.from('conversas').update({nao_lidas:0}).eq('id',id);
     c.nao_lidas=0;
@@ -2183,11 +2210,12 @@ async function atdEnviar(){
     const r=await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar',{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
-      body:JSON.stringify({conversa_id:ATD.abertaId,texto})
+      body:JSON.stringify({conversa_id:ATD.abertaId,texto,
+        responde_a: ATD.citando ? ATD.citando.id : null})
     });
     const resp=await r.json();
     if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
-    t.value=''; t.style.height='auto';
+    t.value=''; t.style.height='auto'; ATD.citando=null;
     if(resp.observacao) toast('Modo observação: registrada, NÃO enviada ao cliente','');
     await atdCarregar();
   }catch(err){
@@ -2266,6 +2294,98 @@ async function atdAbrirAnexo(el){
   }catch(err){
     el.innerHTML=`<div class="it-meta" style="color:var(--err)">Não abriu: ${esc(err.message)}</div>`;
   }finally{ el.dataset.carregando='0'; }
+}
+
+/* Respostas prontas. A equipe redigita a mesma explicação todo dia — onde
+   fica a guia, o que o banco costuma pedir. Guardar o texto uma vez tira o
+   erro de digitação e a versão diferente a cada pessoa. Ficam por setor:
+   a explicação do Fiscal não ajuda o Dep. Pessoal e só atrapalha a busca. */
+async function atdRapidas(c){
+  const caixa=$('#atd_rapidas'); if(!caixa) return;
+  if(caixa.dataset.aberto==='1'){ caixa.dataset.aberto='0'; caixa.innerHTML=''; return; }
+  caixa.dataset.aberto='1';
+  caixa.innerHTML='<div class="it-body">Carregando…</div>';
+
+  let q = sb.from('respostas_rapidas').select('id,atalho,texto,setor_id,usos')
+    .eq('ativa',true).order('usos',{ascending:false}).limit(50);
+  const {data,error} = await q;
+  if(error){ caixa.innerHTML=`<div class="it-body" style="color:var(--err)">${esc(error.message)}</div>`; return; }
+
+  // As do setor desta conversa primeiro; as de todos os setores logo abaixo.
+  const lista=(data||[]).filter(r=>!r.setor_id || r.setor_id===c.setor_id);
+  const txt=$('#atd_txt');
+  caixa.innerHTML=`<div class="card" style="margin:0 0 8px">
+    <div class="card-sub">Respostas prontas</div>
+    ${lista.length?lista.map(r=>`<div class="item" data-rr="${r.id}" style="cursor:pointer">
+        <div class="it-title">${esc(r.atalho)}</div>
+        <div class="it-body">${esc(r.texto.slice(0,110))}${r.texto.length>110?'…':''}</div>
+      </div>`).join('')
+      :'<div class="it-body">Nenhuma ainda. Escreva a resposta na caixa e clique em “Salvar o texto atual”.</div>'}
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button class="btn btn-ghost btn-sm" id="rr_nova">+ Salvar o texto atual</button>
+      <button class="btn btn-ghost btn-sm" id="rr_fecha">Fechar</button></div></div>`;
+
+  caixa.querySelectorAll('[data-rr]').forEach(el=>el.onclick=async()=>{
+    const r=lista.find(x=>x.id===el.dataset.rr); if(!r||!txt) return;
+    txt.value = txt.value ? (txt.value.replace(/\s*$/,'') + '\n' + r.texto) : r.texto;
+    txt.style.height='auto'; txt.style.height=Math.min(txt.scrollHeight,140)+'px';
+    txt.focus();
+    caixa.dataset.aberto='0'; caixa.innerHTML='';
+    // Contar uso é o que faz a lista se ordenar sozinha pelo que a equipe usa.
+    await sb.from('respostas_rapidas').update({usos:(r.usos||0)+1}).eq('id',r.id);
+  });
+  $('#rr_fecha').onclick=()=>{ caixa.dataset.aberto='0'; caixa.innerHTML=''; };
+  $('#rr_nova').onclick=async()=>{
+    const texto=(txt&&txt.value.trim())||'';
+    if(!texto) return toast('Escreva a resposta na caixa antes de salvar','');
+    const atalho=prompt('Nome curto para encontrar esta resposta depois:','');
+    if(!atalho) return;
+    const sopara = confirm('Guardar só para o setor '+esc(atdNomeSetor(c.setor_id))+'?\n\nCancelar guarda para todos os setores.');
+    const {error} = await sb.from('respostas_rapidas').insert({
+      atalho:atalho.trim().slice(0,60), texto,
+      setor_id: sopara ? c.setor_id : null,
+      criada_por: state.profile.id
+    });
+    if(error) return toast('Não salvou: '+error.message,'err');
+    toast('Resposta guardada','');
+    caixa.dataset.aberto='0'; await atdRapidas(c);
+  };
+}
+
+/* Gravar áudio. O app já grava som (é assim que as reuniões são gravadas):
+   aqui é o mesmo recurso do navegador, mandando pela mesma rota de anexo. */
+async function atdGravar(c){
+  const btn=$('#atd_mic'); if(!btn) return;
+
+  if(ATD.gravando){
+    const g=ATD.gravando; ATD.gravando=null;
+    btn.textContent='🎤'; btn.classList.remove('btn-gold');
+    g.rec.stop();
+    return;
+  }
+  let stream;
+  try{ stream = await navigator.mediaDevices.getUserMedia({audio:true}); }
+  catch(e){ return toast('Não consegui usar o microfone: '+e.message,'err'); }
+
+  const tipo = MediaRecorder.isTypeSupported('audio/ogg;codecs=opus') ? 'audio/ogg;codecs=opus'
+             : (MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
+             : (MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : ''));
+  let rec;
+  try{ rec = new MediaRecorder(stream, tipo?{mimeType:tipo}:{}); }
+  catch(e){ rec = new MediaRecorder(stream); }
+  const pedacos=[];
+  rec.ondataavailable=e=>{ if(e.data&&e.data.size) pedacos.push(e.data); };
+  rec.onstop=async()=>{
+    stream.getTracks().forEach(t=>t.stop());
+    const blob=new Blob(pedacos,{type:rec.mimeType||tipo||'audio/webm'});
+    if(blob.size<1200) return toast('Áudio curto demais','');
+    const ext=(blob.type.includes('ogg')?'ogg':(blob.type.includes('mp4')?'m4a':'webm'));
+    await atdAnexar(new File([blob],'audio-'+Date.now()+'.'+ext,{type:blob.type}));
+  };
+  rec.start();
+  ATD.gravando={rec};
+  btn.textContent='⏹'; btn.classList.add('btn-gold');
+  toast('Gravando… clique de novo para enviar','');
 }
 
 /* ------------------------------------------------------------------ CONTATOS
