@@ -2622,8 +2622,9 @@ async function atdAgendadas(){
   alvo.innerHTML=`
     <div class="card">
       <h3>📅 Programar mensagem</h3>
-      <div class="card-sub">Escreva <b>{nome}</b> onde entra o primeiro nome de quem recebe.</div>
-      <textarea id="ag_txt" rows="3" placeholder="Oi {nome}! Passando para lembrar do vencimento do honorário…"
+      <div class="card-sub">Escreva <b>@nome</b> onde entra o primeiro nome de quem recebe.
+        Não abre conversa na caixa: a mensagem sai, fica registrada, e só vira atendimento se o cliente responder.</div>
+      <textarea id="ag_txt" rows="3" placeholder="Oi @nome! Passando para lembrar do vencimento do honorário…"
         style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit"></textarea>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
         <input type="datetime-local" id="ag_quando"
