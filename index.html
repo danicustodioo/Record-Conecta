@@ -239,6 +239,14 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
   border-left:3px solid var(--gold,#b8903f);padding:6px 8px;margin-top:10px;font-size:13px;
   background:rgba(127,127,127,.08);border-radius:0 8px 8px 0}
 .atd-anexo{margin-top:6px}
+.atd-quadro{display:grid;grid-template-columns:repeat(4,minmax(190px,1fr));gap:10px;overflow-x:auto;
+  padding-bottom:6px}
+.atd-col{background:rgba(127,127,127,.06);border-radius:12px;padding:10px;min-width:190px}
+.atd-col-t{font-weight:600;font-size:13px;margin-bottom:4px;display:flex;gap:6px;align-items:center}
+.atd-col-c{min-height:60px;border-radius:8px;transition:background .12s}
+.atd-col-c.sobre{background:rgba(184,144,63,.18);outline:2px dashed rgba(184,144,63,.5)}
+.atd-card{background:var(--card,#fff)}
+@media (max-width:760px){ .atd-quadro{grid-template-columns:repeat(4,minmax(170px,1fr))} }
 .atd-caixa textarea{flex:1;resize:none;min-height:44px;max-height:140px;padding:10px 12px;
   border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit}
 </style>
@@ -1888,7 +1896,7 @@ async function renderSetor(c){
    passa pela edge function "atendimento", porque as credenciais da Z-API são
    segredos do servidor e não podem ficar no navegador.
 ============================================================ */
-const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null };
+const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[] };
 
 function atdNomeContato(c){
   return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
@@ -1932,11 +1940,20 @@ async function renderAtendimento(c){
       ${isGer()?`<button class="subtab ${ATD.aba==='conexao'?'active':''}" data-aba="conexao">Conexão</button>`:''}
       <button class="subtab ${ATD.aba==='relatorio'?'active':''}" data-aba="relatorio">Relatório</button>
     </div>
-    <div class="atd-chips ${ATD.aba==='conversas'?'':'hidden'}" id="atd_chips"></div>
+    <div class="${ATD.aba==='conversas'?'':'hidden'}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <div class="atd-chips" id="atd_chips" style="flex:1"></div>
+      <div style="display:flex">
+        <button class="btn btn-sm ${ATD.modo==='lista'?'btn-gold':'btn-ghost'}" id="atd_vl" style="border-radius:8px 0 0 8px">☰</button>
+        <button class="btn btn-sm ${ATD.modo==='quadro'?'btn-gold':'btn-ghost'}" id="atd_vq" style="border-radius:0 8px 8px 0">▦</button>
+      </div>
+    </div>
     <div id="atd_corpo"></div>`;
   c.querySelectorAll('[data-aba]').forEach(b=>b.onclick=()=>{
     ATD.aba=b.dataset.aba; ATD.abertaId=null; renderAtendimento($('#content'));
   });
+  const vl=$('#atd_vl'), vq=$('#atd_vq');
+  if(vl) vl.onclick=()=>{ ATD.modo='lista'; ATD.abertaId=null; renderAtendimento($('#content')); };
+  if(vq) vq.onclick=()=>{ ATD.modo='quadro'; ATD.abertaId=null; renderAtendimento($('#content')); };
   if(ATD.aba==='relatorio') return atdRelatorio();
   if(ATD.aba==='contatos') return atdContatos();
   if(ATD.aba==='conexao')  return atdConexao();
@@ -1973,7 +1990,22 @@ async function atdCarregar(){
     ATD.abertaId=null;
     toast('A conversa que você abriu foi assumida por outra pessoa','');
   }
-  if(ATD.abertaId) atdAbrir(ATD.abertaId); else atdLista();
+  // O quadro precisa da coluna de encerradas; a lista não. Só as de hoje:
+  // o quadro é do dia, não do arquivo.
+  if(ATD.modo==='quadro'){
+    const hoje=new Date(); hoje.setHours(0,0,0,0);
+    const {data:enc} = await sb.from('conversas')
+      .select('id,setor_id,atendente_id,status,nao_lidas,ultima_mensagem_em,ultima_mensagem_resumo,'
+            + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,'
+            + 'contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)')
+      .eq('status','encerrada').gte('encerrada_em',hoje.toISOString())
+      .order('encerrada_em',{ascending:false}).limit(60);
+    ATD.encerradas = enc||[];
+  } else ATD.encerradas=[];
+
+  if(ATD.abertaId) atdAbrir(ATD.abertaId);
+  else if(ATD.modo==='quadro') atdQuadro();
+  else atdLista();
 }
 
 function atdChips(){
@@ -2150,7 +2182,7 @@ async function atdAbrir(id){
 }
 
 async function atdAcao(acao,c){
-  if(acao==='voltar'){ ATD.abertaId=null; return atdLista(); }
+  if(acao==='voltar'){ ATD.abertaId=null; return ATD.modo==='quadro' ? atdQuadro() : atdLista(); }
 
   if(acao==='assumir'){
     const anterior = c.atendente_id;
@@ -2458,6 +2490,107 @@ async function atdIniciar(contatoId){
   if(error) return toast('Não consegui abrir a conversa: '+error.message,'err');
   ATD.aba='conversas'; ATD.abertaId=conversaId;
   await renderAtendimento($('#content'));
+}
+
+/* ------------------------------------------------------------------ QUADRO
+   As colunas são os estados que o atendimento tem de verdade, não as do Zap:
+   lá a primeira coluna é "Bot", e aqui não existe bot — quem decide o setor é
+   o sistema. Triagem é a conversa que ainda não tem setor; Na fila tem setor
+   e não tem dono; Em atendimento tem dono.
+
+   Arrastar não é enfeite: cada soltura é a ação que a coluna significa, com o
+   mesmo registro que o botão faria. Devolver e reabrir passam por função no
+   banco, porque mexem em quem é dono do atendimento. */
+function atdCartao(c, col){
+  const e=ATD.espera[c.id];
+  let borda='';
+  if(e && e.minutos>=e.aviso) borda=`border-left:4px solid ${e.minutos>=e.limite?'var(--err)':'#e0a800'};`;
+  const marcas=[];
+  if(c.contato&&c.contato.eh_grupo) marcas.push('<span class="chip">grupo</span>');
+  if(c.atendente_id) marcas.push(`<span class="chip">${esc(ATD.nomes[c.atendente_id]||'em atendimento')}</span>`);
+  if(c.nao_lidas>0) marcas.push(`<span class="chip pri-alta">${c.nao_lidas} nova(s)</span>`);
+  if(e && e.minutos>=e.aviso) marcas.push(`<span class="chip">⏱ ${atdEsperaTexto(e.minutos)}</span>`);
+  return `<div class="item atd-card" draggable="true" data-c="${c.id}" data-col="${col}"
+            style="${borda}margin-bottom:8px;cursor:pointer">
+    <div class="it-title" style="font-size:13px">${esc(atdNomeContato(c))}</div>
+    <div class="it-body" style="font-size:12px">${esc((c.ultima_mensagem_resumo||'').slice(0,70))}</div>
+    <div class="it-meta">${marcas.join('')}</div></div>`;
+}
+
+function atdQuadro(){
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+  const vis=atdVisiveis();
+  const col={
+    triagem: vis.filter(c=>{ const s=ATD.setores.find(x=>x.id===c.setor_id); return s&&s.padrao; }),
+    fila:    vis.filter(c=>{ const s=ATD.setores.find(x=>x.id===c.setor_id); return (!s||!s.padrao)&&!c.atendente_id; }),
+    minhas:  vis.filter(c=>{ const s=ATD.setores.find(x=>x.id===c.setor_id); return (!s||!s.padrao)&&c.atendente_id; }),
+    fim:     ATD.encerradas
+  };
+  const COLS=[
+    ['triagem','Triagem','sem setor ainda'],
+    ['fila','Na fila','com setor, sem ninguém'],
+    ['minhas','Em atendimento','alguém respondendo'],
+    ['fim','Encerradas hoje','']
+  ];
+  alvo.innerHTML=`<div class="atd-quadro">${COLS.map(([k,titulo,sub])=>`
+    <div class="atd-col" data-col="${k}">
+      <div class="atd-col-t">${titulo} <span class="chip">${col[k].length}</span></div>
+      ${sub?`<div class="it-meta" style="margin-bottom:6px">${sub}</div>`:''}
+      <div class="atd-col-c" data-drop="${k}">${col[k].map(c=>atdCartao(c,k)).join('')
+        || '<div class="it-meta" style="opacity:.6;padding:6px 0">vazia</div>'}</div>
+    </div>`).join('')}</div>
+    <div class="it-meta" style="margin-top:10px">Arraste um cartão entre as colunas para assumir, devolver ou encerrar. No celular, toque para abrir a conversa e use os botões.</div>`;
+
+  let arrastando=null;
+  alvo.querySelectorAll('.atd-card').forEach(el=>{
+    el.onclick=()=>atdAbrir(el.dataset.c);
+    el.ondragstart=ev=>{ arrastando={id:el.dataset.c, de:el.dataset.col}; ev.dataTransfer.effectAllowed='move'; };
+    el.ondragend=()=>{ arrastando=null; alvo.querySelectorAll('.atd-col-c').forEach(z=>z.classList.remove('sobre')); };
+  });
+  alvo.querySelectorAll('[data-drop]').forEach(z=>{
+    z.ondragover=ev=>{ ev.preventDefault(); z.classList.add('sobre'); };
+    z.ondragleave=()=>z.classList.remove('sobre');
+    z.ondrop=async ev=>{
+      ev.preventDefault(); z.classList.remove('sobre');
+      if(!arrastando) return;
+      const para=z.dataset.drop, de=arrastando.de, id=arrastando.id;
+      arrastando=null;
+      if(para===de) return;
+      await atdMover(id, de, para);
+    };
+  });
+}
+
+async function atdMover(id, de, para){
+  const todas=[...ATD.convs, ...ATD.encerradas];
+  const c=todas.find(x=>x.id===id); if(!c) return;
+
+  // Triagem não é destino: o setor de uma conversa é decidido pelo roteamento
+  // ou por uma transferência, que registra quem mandou para onde. Arrastar
+  // para cá apagaria esse registro.
+  if(para==='triagem') return toast('Para mudar de setor use Transferir, que fica registrado','');
+
+  if(para==='minhas'){
+    if(c.status==='encerrada') return toast('Reabra a conversa antes de assumir','');
+    return atdAcao('assumir', c);
+  }
+
+  if(para==='fila'){
+    if(c.status==='encerrada'){
+      const {error}=await sb.rpc('reabrir_conversa',{_conversa_id:id});
+      if(error) return toast('Não reabriu: '+error.message,'err');
+      toast('Conversa reaberta','ok'); return atdCarregar();
+    }
+    if(!c.atendente_id) return;
+    const {error}=await sb.rpc('devolver_conversa',{_conversa_id:id, _motivo:null});
+    if(error) return toast('Não devolveu: '+error.message,'err');
+    toast('Devolvida para a fila do setor','ok'); return atdCarregar();
+  }
+
+  if(para==='fim'){
+    if(!confirm('Encerrar esta conversa?')) return;
+    return atdAcao('encerrar', c);
+  }
 }
 
 /* ------------------------------------------------------------------ PROGRAMADAS
