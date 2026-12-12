@@ -2566,7 +2566,10 @@ async function atdContatos(busca){
       return `<div class="item" data-pessoa="${ct.id}" style="cursor:pointer"><div class="it-top">
         <div><div class="it-title">${esc(nome)}</div>
         <div class="it-meta">${marcas.join('')}</div></div>
-        <button class="btn btn-ghost btn-sm" data-ct="${ct.id}">Ver conversa</button>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-ghost btn-sm" data-ct="${ct.id}">Ver conversa</button>
+          <button class="btn btn-ghost btn-sm" data-imp="${ct.id}" data-nome="${esc(nome)}" title="Trazer conversa antiga do WhatsApp">⤵</button>
+        </div>
       </div></div>`;
     }).join('')
     + (data.length>=60?`<div class="it-body" style="opacity:.7">Mostrando os 60 primeiros. Use a busca para achar o resto — são ${ATD.totalContatos||'centenas'} no total.</div>`:'');
@@ -2582,6 +2585,9 @@ async function atdContatos(busca){
   lista.querySelectorAll('[data-pessoa]').forEach(el=>el.onclick=()=>atdAbrirPessoa(el.dataset.pessoa));
   lista.querySelectorAll('[data-ct]').forEach(b=>b.onclick=ev=>{
     ev.stopPropagation(); atdAbrirPessoa(b.dataset.ct);
+  });
+  lista.querySelectorAll('[data-imp]').forEach(b=>b.onclick=ev=>{
+    ev.stopPropagation(); atdImportar(b.dataset.imp, b.dataset.nome);
   });
 }
 
@@ -2600,6 +2606,117 @@ async function atdIniciar(contatoId){
   if(error) return toast('Não consegui abrir a conversa: '+error.message,'err');
   ATD.aba='conversas'; ATD.abertaId=conversaId;
   await renderAtendimento($('#content'));
+}
+
+/* ------------------------------------------------------------- IMPORTAR CONVERSA
+   O histórico antigo não entra por API: o WhatsApp não entrega conversa
+   passada a um aparelho conectado — medido contra a conta real, a Z-API
+   responde "Does not work in multi device version". Mas o próprio WhatsApp
+   exporta uma conversa, e o Zappy exporta o histórico de um contato. As duas
+   saídas são texto, e texto a gente lê.
+
+   Fica marcado como importado, sempre. Misturado com o que o sistema
+   capturou, ninguém mais saberia o que é registro do sistema e o que veio de
+   um arquivo montado por alguém — e num histórico que serve de prova, essa
+   diferença é a que importa. */
+
+/* Lê a exportação do WhatsApp. Dois formatos, porque iPhone e Android
+   escrevem diferente, e os dois aparecem no escritório. */
+function lerExportacaoWhatsApp(texto, meuNome){
+  const linhas = String(texto||'').split(/\r?\n/);
+  // iPhone: [12/03/2025, 14:22:01] Fulano: mensagem
+  const iOS = /^‎?\[(\d{1,2})\/(\d{1,2})\/(\d{2,4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\]\s*([^:]{1,60}?):\s?([\s\S]*)$/;
+  // Android: 12/03/2025 14:22 - Fulano: mensagem
+  const AND = /^‎?(\d{1,2})\/(\d{1,2})\/(\d{2,4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*[-–]\s*([^:]{1,60}?):\s?([\s\S]*)$/;
+
+  const msgs=[]; let atual=null;
+  const fechar=()=>{ if(atual && atual.corpo.trim()) msgs.push(atual); atual=null; };
+
+  for(const linha of linhas){
+    const m = iOS.exec(linha) || AND.exec(linha);
+    if(!m){
+      // Linha solta: faz parte da mensagem anterior (mensagem com parágrafos).
+      if(atual) atual.corpo += '\n' + linha;
+      continue;
+    }
+    fechar();
+    let [,d,mes,ano,h,min,seg,autor,corpo]=m;
+    if(ano.length===2) ano='20'+ano;
+    const em = new Date(+ano, +mes-1, +d, +h, +min, +(seg||0));
+    if(isNaN(em)) continue;
+    atual = { em: em.toISOString(), autor: autor.trim(), corpo: corpo, minha:false };
+  }
+  fechar();
+
+  // Quem é "nós": o nome que mais aparece do lado de quem respondia. Sem
+  // acertar isso, a conversa inteira fica como se o cliente tivesse falado
+  // sozinho — e a leitura não faz sentido nenhum.
+  const alvo=(meuNome||'').trim().toLowerCase();
+  msgs.forEach(x=>{
+    const a=x.autor.toLowerCase();
+    x.minha = alvo ? (a===alvo || a.includes(alvo) || alvo.includes(a)) : false;
+  });
+  return msgs;
+}
+
+async function atdImportar(contatoId, nomeContato){
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+  const autores={};
+
+  alvo.innerHTML=`<div class="card">
+    <div class="it-top" style="align-items:center;gap:10px">
+      <button class="btn btn-ghost btn-sm" id="imp_voltar">← Contatos</button>
+      <div style="flex:1"><div class="it-title">Importar conversa antiga</div>
+      <div class="it-meta">${esc(nomeContato||'')}</div></div>
+    </div>
+    <div class="card-sub">No WhatsApp: abra a conversa → menu → <b>Mais</b> → <b>Exportar conversa</b> → <b>Sem mídia</b>.
+      Abra o arquivo <code>.txt</code> e cole aqui. Também serve a exportação de histórico do Zappy.</div>
+    <textarea id="imp_txt" rows="8" placeholder="Cole aqui o conteúdo do arquivo…"
+      style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit;font-size:12px"></textarea>
+    <div id="imp_prev" style="margin-top:10px"></div>
+  </div>`;
+  $('#imp_voltar').onclick=()=>{ ATD.aba='contatos'; renderAtendimento($('#content')); };
+
+  const campo=$('#imp_txt'); const prev=$('#imp_prev');
+  let lidas=[];
+  campo.oninput=()=>{
+    lidas = lerExportacaoWhatsApp(campo.value, '');
+    if(!lidas.length){
+      prev.innerHTML = campo.value.trim()
+        ? emptyBox('Não reconheci o formato. Cole o conteúdo do arquivo .txt inteiro, sem editar.','📄') : '';
+      return;
+    }
+    // Quem falava de cada lado: a pessoa escolhe, em vez de eu adivinhar.
+    Object.keys(autores).forEach(k=>delete autores[k]);
+    lidas.forEach(m=>{ autores[m.autor]=(autores[m.autor]||0)+1; });
+    const nomes=Object.keys(autores).sort((a,b)=>autores[b]-autores[a]);
+    prev.innerHTML=`<div class="it-body"><b>${lidas.length}</b> mensagens, de
+      ${fmtDateTime(lidas[0].em)} a ${fmtDateTime(lidas[lidas.length-1].em)}.</div>
+      <div class="it-body">Quem no arquivo é o escritório?</div>
+      <div>${nomes.map(n=>`<span class="chip" data-eu="${esc(n)}" style="cursor:pointer">${esc(n)} (${autores[n]})</span>`).join(' ')}</div>
+      <div id="imp_eu" class="it-meta" style="margin-top:6px">Ninguém escolhido — tudo entraria como mensagem do cliente.</div>
+      <button class="btn btn-gold btn-sm" id="imp_ok" style="margin-top:10px">Importar</button>`;
+
+    let meu='';
+    prev.querySelectorAll('[data-eu]').forEach(el=>el.onclick=()=>{
+      meu=el.dataset.eu;
+      prev.querySelectorAll('[data-eu]').forEach(x=>x.style.background='');
+      el.style.background='rgba(184,144,63,.25)';
+      $('#imp_eu').textContent='Escritório: '+meu+'. O resto entra como mensagem do cliente.';
+    });
+
+    $('#imp_ok').onclick=async()=>{
+      if(!meu && !confirm('Você não escolheu quem é o escritório.\n\nTudo vai entrar como mensagem do cliente. Continuar?')) return;
+      const corpo = lerExportacaoWhatsApp(campo.value, meu)
+        .map(m=>({em:m.em, autor:m.autor, corpo:m.corpo, minha:m.minha}));
+      const {data,error} = await sb.rpc('importar_conversa',
+        {_contato_id:contatoId, _origem:'exportação do WhatsApp', _mensagens:corpo});
+      if(error) return toast('Não importou: '+error.message,'err');
+      const r = Array.isArray(data)?data[0]:data;
+      toast(`${r.inseridas} mensagens importadas${r.repetidas?` (${r.repetidas} já estavam)`:''}`,'ok');
+      ATD.limiteMsgs=300; ATD.aba='conversas'; return atdAbrir(r.conversa_id);
+    };
+  };
 }
 
 /* ------------------------------------------------------------------ HISTÓRICO
