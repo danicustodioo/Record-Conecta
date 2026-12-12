@@ -1898,7 +1898,7 @@ async function renderSetor(c){
    passa pela edge function "atendimento", porque as credenciais da Z-API são
    segredos do servidor e não podem ficar no navegador.
 ============================================================ */
-const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[], hist:[], histBusca:'' };
+const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[], hist:[], histBusca:'', limiteMsgs:300 };
 
 function atdNomeContato(c){
   return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
@@ -2072,7 +2072,7 @@ function atdLista(){
           <div class="it-body">${esc(c.ultima_mensagem_resumo||'')}</div>
           <div class="it-meta">${marcas.join('')}</div></div>`;
       }).join('') + `</div>`;
-  alvo.querySelectorAll('[data-c]').forEach(d=>d.onclick=()=>atdAbrir(d.dataset.c));
+  alvo.querySelectorAll('[data-c]').forEach(d=>d.onclick=()=>{ ATD.limiteMsgs=300; atdAbrir(d.dataset.c); });
 }
 
 async function atdAbrir(id){
@@ -2105,7 +2105,7 @@ async function atdAbrir(id){
   if(contatoId){
     const {data:outras} = await sb.from('conversas')
       .select('id,aberta_em,encerrada_em,status,setor_id')
-      .eq('contato_id',contatoId).order('aberta_em',{ascending:false}).limit(30);
+      .eq('contato_id',contatoId).order('aberta_em',{ascending:false}).limit(500);
     if(outras && outras.length){
       idsConversa = outras.map(x=>x.id);
       outras.forEach(x=>{ conversasDoContato[x.id]=x; });
@@ -2116,11 +2116,15 @@ async function atdAbrir(id){
   const {data:crus,error} = await sb.from('mensagens')
     .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
     .in('conversa_id',idsConversa)
-    .order('criado_em',{ascending:false}).limit(300);
+    .order('criado_em',{ascending:false}).limit(ATD.limiteMsgs);
   if(error){ toast('Não consegui ler as mensagens: '+error.message,'err'); return; }
   // Veio do mais novo para o mais antigo por causa do limite — na tela, o
   // histórico lê de cima para baixo.
   const msgs=(crus||[]).slice().reverse();
+  // Chegou no limite: pode haver mais atrás. Um ano de conversa com um cliente
+  // antigo não cabe de uma vez, e carregar tudo sempre deixaria a tela lenta
+  // para o caso comum, que é olhar os últimos dias.
+  const temMais = (crus||[]).length >= ATD.limiteMsgs;
 
   const souEu = c.atendente_id===state.profile.id;
   const pistas=[atdNomeSetor(c.setor_id)];
@@ -2146,7 +2150,7 @@ async function atdAbrir(id){
       <div class="it-meta"><span>${pistas.join(' · ')}</span></div></div>
     </div>
     <div style="display:flex;gap:7px;flex-wrap:wrap;margin:10px 0">${acoes.join('')}</div>
-    <div class="atd-msgs" id="atd_msgs">${(()=>{ let atual=null; return (msgs||[]).map(m=>{
+    <div class="atd-msgs" id="atd_msgs">${temMais?'<button class="btn btn-ghost btn-sm" id="atd_mais" style="align-self:center;margin-bottom:8px">↑ Ver conversas mais antigas</button>':''}${(()=>{ let atual=null; return (msgs||[]).map(m=>{
       // Marca onde um atendimento termina e outro começa. Sem isso o histórico
       // vira um bloco só e ninguém sabe o que foi tratado em que dia.
       let divisor='';
@@ -2208,6 +2212,8 @@ async function atdAbrir(id){
   </div>`;
 
   const cx=$('#atd_msgs'); if(cx) cx.scrollTop=cx.scrollHeight;
+  const mais=$('#atd_mais');
+  if(mais) mais.onclick=()=>{ ATD.limiteMsgs += 300; atdAbrir(id); };
   alvo.querySelectorAll('[data-midia]').forEach(el=>{
     const b=el.querySelector('button');
     if(b) b.onclick=()=>atdAbrirAnexo(el);
@@ -2537,12 +2543,10 @@ async function atdContatos(busca){
       if(ct.eh_grupo) marcas.push('<span class="chip">grupo</span>');
       else marcas.push(`<span class="chip">${esc(ct.wa_id)}</span>`);
       if(ct.cliente && ct.cliente.nome) marcas.push(`<span class="chip">${esc(ct.cliente.nome)}</span>`);
-      const temConversa = abertas[ct.id];
-      return `<div class="item"><div class="it-top">
+      return `<div class="item" data-pessoa="${ct.id}" style="cursor:pointer"><div class="it-top">
         <div><div class="it-title">${esc(nome)}</div>
         <div class="it-meta">${marcas.join('')}</div></div>
-        <button class="btn ${temConversa?'btn-ghost':'btn-gold'} btn-sm" data-ct="${ct.id}">
-          ${temConversa?'Abrir conversa':'Iniciar conversa'}</button>
+        <button class="btn btn-ghost btn-sm" data-ct="${ct.id}">Ver conversa</button>
       </div></div>`;
     }).join('')
     + (data.length>=60?`<div class="it-body" style="opacity:.7">Mostrando os 60 primeiros. Use a busca para achar o resto — são ${ATD.totalContatos||'centenas'} no total.</div>`:'');
@@ -2552,7 +2556,23 @@ async function atdContatos(busca){
   let t=null;
   inp.oninput=()=>{ clearTimeout(t); t=setTimeout(()=>atdContatos(inp.value),350); };
   inp.focus();
-  lista.querySelectorAll('[data-ct]').forEach(b=>b.onclick=()=>atdIniciar(b.dataset.ct));
+  // Abrir o contato abre a conversa dele — toda ela. O histórico é do cliente,
+  // não de um atendimento: quem procura "o que eu combinei com essa empresa?"
+  // procura pela empresa, não pelo dia.
+  lista.querySelectorAll('[data-pessoa]').forEach(el=>el.onclick=()=>atdAbrirPessoa(el.dataset.pessoa));
+  lista.querySelectorAll('[data-ct]').forEach(b=>b.onclick=ev=>{
+    ev.stopPropagation(); atdAbrirPessoa(b.dataset.ct);
+  });
+}
+
+/* Abre a conversa de uma pessoa: a mais recente que existir, e a tela já
+   mostra tudo o que já foi dito com ela. Sem nenhuma, oferece começar. */
+async function atdAbrirPessoa(contatoId){
+  ATD.limiteMsgs = 300;
+  const {data:cv} = await sb.from('conversas').select('id,status')
+    .eq('contato_id',contatoId).order('ultima_mensagem_em',{ascending:false}).limit(1).maybeSingle();
+  if(cv) { ATD.aba='conversas'; return atdAbrir(cv.id); }
+  if(confirm('Ainda não há nenhuma conversa com este contato.\n\nComeçar uma agora?')) return atdIniciar(contatoId);
 }
 
 async function atdIniciar(contatoId){
@@ -2575,7 +2595,7 @@ async function atdHistorico(termo){
 
   alvo.innerHTML=`<div class="card">
     <h3>🗂 Histórico</h3>
-    <div class="card-sub">Conversas encerradas também. Procure pelo nome, pelo número ou por uma palavra dita na conversa.</div>
+    <div class="card-sub">Procure pelo nome do cliente, pelo número ou por uma palavra dita na conversa. Abrindo, você vê tudo o que já foi falado com essa pessoa.</div>
     <input id="hist_q" placeholder="Ex.: Oral Sin, 43999..., ou “guia do fgts”" value="${esc(q)}"
       style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
     <div id="hist_res" style="margin-top:10px"></div>
@@ -2646,7 +2666,7 @@ async function atdHistorico(termo){
       <div class="it-body">${esc((trecho||c.ultima_mensagem_resumo||'').slice(0,140))}</div>
       <div class="it-meta">${marcas.join('')}</div></div>`;
   }).join('');
-  res.querySelectorAll('[data-h]').forEach(el=>el.onclick=()=>atdAbrir(el.dataset.h));
+  res.querySelectorAll('[data-h]').forEach(el=>el.onclick=()=>{ ATD.limiteMsgs=300; atdAbrir(el.dataset.h); });
 }
 
 /* ------------------------------------------------------------------ QUADRO
