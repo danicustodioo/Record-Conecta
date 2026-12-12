@@ -2196,11 +2196,15 @@ async function atdAcao(acao,c){
     if(!anterior) q = q.is('atendente_id',null);   // evita dois assumirem ao mesmo tempo
     const {error}=await q;
     if(error) return toast('Não consegui assumir: '+error.message,'err');
-    if(anterior && anterior!==state.profile.id){
-      await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
-        corpo:`${state.profile.nome} assumiu a conversa, que estava com ${ATD.nomes[anterior]||'outra pessoa'}.`,
-        status:'sistema',automatica:true});
-    }
+    // Assumir fica registrado sempre, não só quando se tira de alguém. Sem
+    // isso, o nome que aparece no cartão não tem explicação: a gestão vê
+    // "fulano" atendendo e não há nada na conversa dizendo desde quando nem
+    // que foi ele que pegou.
+    await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
+      corpo: (anterior && anterior!==state.profile.id)
+        ? `${state.profile.nome} assumiu a conversa, que estava com ${ATD.nomes[anterior]||'outra pessoa'}.`
+        : `${state.profile.nome} assumiu a conversa.`,
+      status:'sistema',automatica:true});
     toast('Conversa assumida','ok'); return atdCarregar();
   }
 
