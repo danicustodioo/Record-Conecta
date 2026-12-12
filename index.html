@@ -1896,7 +1896,7 @@ async function renderSetor(c){
    passa pela edge function "atendimento", porque as credenciais da Z-API são
    segredos do servidor e não podem ficar no navegador.
 ============================================================ */
-const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[] };
+const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[], hist:[], histBusca:'' };
 
 function atdNomeContato(c){
   return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
@@ -1936,6 +1936,7 @@ async function renderAtendimento(c){
     <div style="display:flex;gap:7px;margin-bottom:12px">
       <button class="subtab ${ATD.aba==='conversas'?'active':''}" data-aba="conversas">Conversas</button>
       <button class="subtab ${ATD.aba==='contatos'?'active':''}" data-aba="contatos">Contatos</button>
+      <button class="subtab ${ATD.aba==='historico'?'active':''}" data-aba="historico">Histórico</button>
       <button class="subtab ${ATD.aba==='agendadas'?'active':''}" data-aba="agendadas">Programadas</button>
       ${isGer()?`<button class="subtab ${ATD.aba==='conexao'?'active':''}" data-aba="conexao">Conexão</button>`:''}
       <button class="subtab ${ATD.aba==='relatorio'?'active':''}" data-aba="relatorio">Relatório</button>
@@ -1958,6 +1959,7 @@ async function renderAtendimento(c){
   if(ATD.aba==='contatos') return atdContatos();
   if(ATD.aba==='conexao')  return atdConexao();
   if(ATD.aba==='agendadas') return atdAgendadas();
+  if(ATD.aba==='historico') return atdHistorico();
   await atdCarregar();
   atdTempoReal();
 }
@@ -2073,8 +2075,21 @@ function atdLista(){
 
 async function atdAbrir(id){
   ATD.abertaId=id;
-  const c=ATD.convs.find(x=>x.id===id);
-  if(!c){ ATD.abertaId=null; return atdLista(); }
+  // Conversa encerrada não está na caixa, mas precisa abrir do mesmo jeito:
+  // o histórico é o motivo de o sistema existir. Quando não está em memória,
+  // busca no banco — as permissões do banco continuam decidindo o que aparece.
+  let c = ATD.convs.find(x=>x.id===id)
+       || ATD.encerradas.find(x=>x.id===id)
+       || ATD.hist.find(x=>x.id===id);
+  if(!c){
+    const {data} = await sb.from('conversas')
+      .select('id,setor_id,atendente_id,status,nao_lidas,ultima_mensagem_em,ultima_mensagem_resumo,'
+            + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,'
+            + 'encerrada_em,contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)')
+      .eq('id',id).maybeSingle();
+    c = data || null;
+  }
+  if(!c){ ATD.abertaId=null; return ATD.modo==='quadro'?atdQuadro():atdLista(); }
   const alvo=$('#atd_corpo'); if(!alvo) return;
 
   const {data:msgs,error} = await sb.from('mensagens')
@@ -2088,14 +2103,16 @@ async function atdAbrir(id){
   if(c.origem_roteamento) pistas.push('roteado por '+c.origem_roteamento+(c.palavra_chave?` ("${c.palavra_chave}")`:''));
   if(c.roteamento_motivo) pistas.push(esc(c.roteamento_motivo));
 
+  const encerrada = c.status === 'encerrada';
   const acoes=[];
-  if(!c.atendente_id) acoes.push('<button class="btn btn-gold btn-sm" data-a="assumir">Assumir</button>');
+  if(encerrada) acoes.push('<button class="btn btn-ghost btn-sm" data-a="reabrir">Reabrir conversa</button>');
+  else if(!c.atendente_id) acoes.push('<button class="btn btn-gold btn-sm" data-a="assumir">Assumir</button>');
   // A gerência pode tomar para si uma conversa que já está com alguém. Fica
   // registrado na conversa quem tirou de quem: tomar sem deixar rastro é o
   // que a regra de dono existe para impedir.
   else if(isGer() && !souEu) acoes.push('<button class="btn btn-ghost btn-sm" data-a="assumir">Assumir para mim</button>');
-  if(souEu||isGer()) acoes.push('<button class="btn btn-ghost btn-sm" data-a="transferir">Transferir</button>');
-  if(souEu||isGer()) acoes.push('<button class="btn btn-ghost btn-sm" data-a="encerrar">Encerrar</button>');
+  if(!encerrada && (souEu||isGer())) acoes.push('<button class="btn btn-ghost btn-sm" data-a="transferir">Transferir</button>');
+  if(!encerrada && (souEu||isGer())) acoes.push('<button class="btn btn-ghost btn-sm" data-a="encerrar">Encerrar</button>');
 
   alvo.innerHTML=`<div class="card">
     <div class="it-top" style="align-items:center;gap:10px">
@@ -2134,7 +2151,9 @@ async function atdAbrir(id){
       return `<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${cit}${texto}${anexo}
         <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${atdEntrega(m)}${citar}</div></div>`;
     }).join('')}</div>
-    ${souEu
+    ${encerrada
+      ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — reabra para responder.</div>`
+      : souEu
       ? `${ATD.citando?`<div class="atd-citando"><div>↩ ${esc(ATD.citando.resumo)}</div>
              <button class="btn btn-ghost btn-sm" id="atd_descitar">✕</button></div>`:''}
          <div id="atd_rapidas"></div>
@@ -2182,7 +2201,11 @@ async function atdAbrir(id){
 }
 
 async function atdAcao(acao,c){
-  if(acao==='voltar'){ ATD.abertaId=null; return ATD.modo==='quadro' ? atdQuadro() : atdLista(); }
+  if(acao==='voltar'){
+    ATD.abertaId=null;
+    if(ATD.aba==='historico') return atdHistorico();
+    return ATD.modo==='quadro' ? atdQuadro() : atdLista();
+  }
 
   if(acao==='assumir'){
     const anterior = c.atendente_id;
@@ -2206,6 +2229,12 @@ async function atdAcao(acao,c){
         : `${state.profile.nome} assumiu a conversa.`,
       status:'sistema',automatica:true});
     toast('Conversa assumida','ok'); return atdCarregar();
+  }
+
+  if(acao==='reabrir'){
+    const {error}=await sb.rpc('reabrir_conversa',{_conversa_id:c.id});
+    if(error) return toast('Não reabriu: '+error.message,'err');
+    toast('Conversa reaberta','ok'); return atdCarregar();
   }
 
   if(acao==='encerrar'){
@@ -2494,6 +2523,93 @@ async function atdIniciar(contatoId){
   if(error) return toast('Não consegui abrir a conversa: '+error.message,'err');
   ATD.aba='conversas'; ATD.abertaId=conversaId;
   await renderAtendimento($('#content'));
+}
+
+/* ------------------------------------------------------------------ HISTÓRICO
+   A caixa mostra só o que está aberto, e tem de ser assim: é a fila de
+   trabalho. Mas o valor deste sistema é ser o histórico das conversas com
+   cliente — se o que foi encerrado não puder ser achado, o histórico existe
+   e não serve. Procura pelo nome do cliente, pelo número, ou pelo que foi
+   escrito dentro da conversa. */
+async function atdHistorico(termo){
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+  const q = (termo!==undefined ? termo : ATD.histBusca || '').trim();
+  ATD.histBusca = q;
+
+  alvo.innerHTML=`<div class="card">
+    <h3>🗂 Histórico</h3>
+    <div class="card-sub">Conversas encerradas também. Procure pelo nome, pelo número ou por uma palavra dita na conversa.</div>
+    <input id="hist_q" placeholder="Ex.: Oral Sin, 43999..., ou “guia do fgts”" value="${esc(q)}"
+      style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
+    <div id="hist_res" style="margin-top:10px"></div>
+  </div>`;
+
+  const campo=$('#hist_q'); const res=$('#hist_res');
+  let t=null;
+  campo.oninput=()=>{ clearTimeout(t); t=setTimeout(()=>atdHistorico(campo.value),350); };
+  campo.focus();
+  campo.setSelectionRange(campo.value.length, campo.value.length);
+
+  if(q.length < 2){
+    res.innerHTML = emptyBox('Digite ao menos duas letras.','🗂');
+    return;
+  }
+  res.innerHTML='<div class="it-body">Procurando…</div>';
+
+  // Duas buscas: pelo contato e pelo texto das mensagens. A segunda é a que
+  // responde "o que foi combinado com o cliente?" quando ninguém lembra com
+  // quem foi.
+  // Duas consultas simples em vez de uma com filtro em tabela ligada: menos
+  // sintaxe esperta, menos chance de parar de funcionar sem aviso.
+  const {data:cts} = await sb.from('contatos').select('id')
+    .or(`nome.ilike.%${q}%,nome_perfil.ilike.%${q}%,wa_id.ilike.%${q}%`).limit(40);
+  const idsContato = (cts||[]).map(x=>x.id);
+
+  const camposConversa = 'id,setor_id,atendente_id,status,ultima_mensagem_em,'
+    + 'ultima_mensagem_resumo,encerrada_em,contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)';
+
+  const [porContato, porTexto] = await Promise.all([
+    idsContato.length
+      ? sb.from('conversas').select(camposConversa).in('contato_id', idsContato)
+          .order('ultima_mensagem_em',{ascending:false}).limit(40)
+      : Promise.resolve({data:[], error:null}),
+    sb.from('mensagens')
+      .select('conversa_id,corpo,criado_em,conversa:conversas('+camposConversa+')')
+      .ilike('corpo', `%${q}%`)
+      .order('criado_em',{ascending:false}).limit(40)
+  ]);
+
+  const mapa={};
+  (porContato.data||[]).forEach(c=>{ mapa[c.id]={c, trecho:null}; });
+  (porTexto.data||[]).forEach(m=>{
+    if(!m.conversa) return;
+    if(!mapa[m.conversa_id]) mapa[m.conversa_id]={c:m.conversa, trecho:m.corpo};
+    else if(!mapa[m.conversa_id].trecho) mapa[m.conversa_id].trecho=m.corpo;
+  });
+  const achados=Object.values(mapa)
+    .sort((a,b)=>String(b.c.ultima_mensagem_em||'').localeCompare(String(a.c.ultima_mensagem_em||'')));
+
+  ATD.hist = achados.map(x=>x.c);
+
+  const erro = porContato.error || porTexto.error;
+  if(erro && !achados.length){
+    res.innerHTML=emptyBox('Não consegui procurar: '+esc(erro.message),'🗂'); return;
+  }
+  if(!achados.length){ res.innerHTML=emptyBox('Nada encontrado para “'+esc(q)+'”.','🗂'); return; }
+
+  res.innerHTML=achados.map(({c,trecho})=>{
+    const marcas=[`<span class="chip">${esc(atdNomeSetor(c.setor_id))}</span>`];
+    if(c.contato && c.contato.eh_grupo) marcas.push('<span class="chip">grupo</span>');
+    marcas.push(c.status==='encerrada'
+      ? `<span class="chip">encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}</span>`
+      : '<span class="chip pri-alta">aberta</span>');
+    return `<div class="item" data-h="${c.id}" style="cursor:pointer">
+      <div class="it-top"><div class="it-title">${esc(atdNomeContato(c))}</div>
+        <span class="chip">${fmtDateTime(c.ultima_mensagem_em)}</span></div>
+      <div class="it-body">${esc((trecho||c.ultima_mensagem_resumo||'').slice(0,140))}</div>
+      <div class="it-meta">${marcas.join('')}</div></div>`;
+  }).join('');
+  res.querySelectorAll('[data-h]').forEach(el=>el.onclick=()=>atdAbrir(el.dataset.h));
 }
 
 /* ------------------------------------------------------------------ QUADRO
