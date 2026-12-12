@@ -1950,6 +1950,7 @@ async function renderAtendimento(c){
         <button class="btn btn-sm ${ATD.modo==='quadro'?'btn-gold':'btn-ghost'}" id="atd_vq" style="border-radius:0 8px 8px 0">▦</button>
       </div>
     </div>
+    <div id="atd_aviso"></div>
     <div id="atd_corpo"></div>`;
   c.querySelectorAll('[data-aba]').forEach(b=>b.onclick=()=>{
     ATD.aba=b.dataset.aba; ATD.abertaId=null; renderAtendimento($('#content'));
@@ -1962,8 +1963,27 @@ async function renderAtendimento(c){
   if(ATD.aba==='conexao')  return atdConexao();
   if(ATD.aba==='agendadas') return atdAgendadas();
   if(ATD.aba==='historico') return atdHistorico();
+  await atdAvisoTeste();
   await atdCarregar();
   atdTempoReal();
+}
+
+/* Enquanto o sistema está no número da Veritas, nenhum cliente da Record pode
+   receber mensagem dele por engano. A trava está no banco; isto aqui é só
+   para ninguém ser pego de surpresa ao abrir um contato e escrever. */
+async function atdAvisoTeste(){
+  const cx=$('#atd_aviso'); if(!cx) return;
+  const {data} = await sb.from('atendimento_config')
+    .select('modo_teste,numeros_teste,modo_observacao').eq('id',1).maybeSingle();
+  ATD.cfg = data || {};
+  if(!data || !data.modo_teste){ cx.innerHTML=''; return; }
+  cx.innerHTML=`<div class="it-body" style="background:#fdf4e3;color:#8a6400;border-radius:10px;
+      padding:9px 12px;margin-bottom:10px;font-size:13px">
+    ⚠️ <b>Modo teste.</b> O WhatsApp conectado não é o do escritório: só os
+    ${(data.numeros_teste||[]).length} número(s) liberados recebem mensagem.
+    Qualquer outro contato é recusado antes de sair.
+    ${isGer()?'Libere números ou desligue na aba <b>Conexão</b>.':''}
+  </div>`;
 }
 
 async function atdCarregar(){
@@ -2969,12 +2989,61 @@ async function atdConexao(acao){
       <button class="btn btn-ghost btn-sm" id="cx_desc" style="color:var(--err)">Desconectar</button>
     </div>
     <div class="it-meta" style="margin-top:10px">Reiniciar e desconectar valem para o escritório inteiro: enquanto a conexão estiver fora, ninguém recebe nem responde.</div>
-  </div>`;
+  </div>
+  <div class="card" id="cx_teste"></div>`;
+  atdModoTeste();
   $('#cx_re').onclick=()=>atdConexao();
   $('#cx_rest').onclick=()=>atdConexao('reiniciar');
   $('#cx_qr').onclick=()=>atdConexao('qr');
   $('#cx_desc').onclick=()=>{
     if(confirm('Desconectar o WhatsApp do atendimento?\n\nNinguém recebe nem responde até alguém ler o QR Code de novo.')) atdConexao('desconectar');
+  };
+}
+
+/* Quais números podem receber enquanto o escritório não está no ar.
+   Fica aqui, junto da conexão, porque é a mesma decisão: a trava existe
+   porque o número conectado não é o do escritório. */
+async function atdModoTeste(){
+  const cx=$('#cx_teste'); if(!cx) return;
+  const {data:cfg} = await sb.from('atendimento_config')
+    .select('modo_teste,numeros_teste').eq('id',1).maybeSingle();
+  if(!cfg){ cx.innerHTML=''; return; }
+  const nums=cfg.numeros_teste||[];
+
+  cx.innerHTML=`<h3>🧪 Modo teste</h3>
+    <div class="card-sub">${cfg.modo_teste
+      ? 'Ligado: só os números abaixo recebem mensagem. Qualquer outro contato é recusado antes de sair, inclusive em mensagem programada.'
+      : '<b style="color:var(--err)">Desligado: qualquer contato pode receber mensagem deste número.</b>'}</div>
+    ${nums.length?nums.map(n=>`<span class="chip" data-rm="${esc(n)}" style="cursor:pointer">${esc(atdTelefone(n))} ✕</span>`).join(' ')
+      :'<div class="it-body">Nenhum número liberado: nada sai para ninguém.</div>'}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button class="btn btn-ghost btn-sm" id="mt_add">+ Liberar um número</button>
+      <button class="btn ${cfg.modo_teste?'btn-ghost':'btn-gold'} btn-sm" id="mt_tog">
+        ${cfg.modo_teste?'Desligar o modo teste':'Ligar o modo teste'}</button>
+    </div>`;
+
+  cx.querySelectorAll('[data-rm]').forEach(el=>el.onclick=async()=>{
+    const novos=nums.filter(n=>n!==el.dataset.rm);
+    const {error}=await sb.from('atendimento_config').update({numeros_teste:novos}).eq('id',1);
+    if(error) return toast('Não mudou: '+error.message,'err');
+    atdModoTeste();
+  });
+  $('#mt_add').onclick=async()=>{
+    const n=prompt('Número com DDD, só dígitos (ex.: 43991561800):','');
+    if(!n) return;
+    const limpo=n.replace(/\D/g,'');
+    if(limpo.length<10) return toast('Número curto demais','');
+    const completo = limpo.startsWith('55') ? limpo : '55'+limpo;
+    const {error}=await sb.from('atendimento_config')
+      .update({numeros_teste:[...nums, completo]}).eq('id',1);
+    if(error) return toast('Não liberou: '+error.message,'err');
+    toast('Número liberado','ok'); atdModoTeste();
+  };
+  $('#mt_tog').onclick=async()=>{
+    if(cfg.modo_teste && !confirm('Desligar o modo teste?\n\nA partir daí QUALQUER contato pode receber mensagem deste número — inclusive os 737 contatos importados. Só faça isso quando o WhatsApp do escritório estiver conectado.')) return;
+    const {error}=await sb.from('atendimento_config').update({modo_teste:!cfg.modo_teste}).eq('id',1);
+    if(error) return toast('Não mudou: '+error.message,'err');
+    atdModoTeste();
   };
 }
 
