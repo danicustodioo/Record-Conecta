@@ -1928,6 +1928,7 @@ async function renderAtendimento(c){
     <div style="display:flex;gap:7px;margin-bottom:12px">
       <button class="subtab ${ATD.aba==='conversas'?'active':''}" data-aba="conversas">Conversas</button>
       <button class="subtab ${ATD.aba==='contatos'?'active':''}" data-aba="contatos">Contatos</button>
+      <button class="subtab ${ATD.aba==='agendadas'?'active':''}" data-aba="agendadas">Programadas</button>
       ${isGer()?`<button class="subtab ${ATD.aba==='conexao'?'active':''}" data-aba="conexao">Conexão</button>`:''}
       <button class="subtab ${ATD.aba==='relatorio'?'active':''}" data-aba="relatorio">Relatório</button>
     </div>
@@ -1939,6 +1940,7 @@ async function renderAtendimento(c){
   if(ATD.aba==='relatorio') return atdRelatorio();
   if(ATD.aba==='contatos') return atdContatos();
   if(ATD.aba==='conexao')  return atdConexao();
+  if(ATD.aba==='agendadas') return atdAgendadas();
   await atdCarregar();
   atdTempoReal();
 }
@@ -2456,6 +2458,130 @@ async function atdIniciar(contatoId){
   if(error) return toast('Não consegui abrir a conversa: '+error.message,'err');
   ATD.aba='conversas'; ATD.abertaId=conversaId;
   await renderAtendimento($('#content'));
+}
+
+/* ------------------------------------------------------------------ PROGRAMADAS
+   Lembrete de vencimento de honorário, aviso de prazo, pedido de documento.
+   Era o que a gestão usava na outra ferramenta e não existia aqui.
+
+   Uma linha por destinatário, agrupadas por lote: o painel precisa dizer quem
+   recebeu e quem falhou, não só "a campanha saiu". Grupo nunca entra — um
+   lembrete de honorário no grupo do cliente é lido por todo mundo ali. */
+async function atdAgendadas(){
+  const alvo=$('#atd_corpo'); if(!alvo) return;
+  loadingCard(alvo);
+
+  const {data,error} = await sb.from('mensagens_agendadas')
+    .select('id,lote_id,lote_nome,quando,texto,status,erro,enviada_em,contato:contatos(nome,nome_perfil,wa_id)')
+    .order('quando',{ascending:false}).limit(300);
+  if(error){ alvo.innerHTML=`<div class="card"><h3>📅 Programadas</h3>${emptyBox('Não consegui ler: '+esc(error.message),'📅')}</div>`; return; }
+
+  // Agrupar por lote: é assim que a pessoa pensa — "o lembrete de dezembro",
+  // não 80 linhas soltas.
+  const lotes={};
+  (data||[]).forEach(a=>{
+    const L = lotes[a.lote_id] || (lotes[a.lote_id]={id:a.lote_id,nome:a.lote_nome,quando:a.quando,
+      texto:a.texto, pendente:0,enviada:0,falhou:0,cancelada:0,enviando:0,itens:[]});
+    L[a.status]=(L[a.status]||0)+1; L.itens.push(a);
+  });
+  const lista=Object.values(lotes).sort((a,b)=>b.quando.localeCompare(a.quando));
+
+  alvo.innerHTML=`
+    <div class="card">
+      <h3>📅 Programar mensagem</h3>
+      <div class="card-sub">Escreva <b>{nome}</b> onde entra o primeiro nome de quem recebe.</div>
+      <textarea id="ag_txt" rows="3" placeholder="Oi {nome}! Passando para lembrar do vencimento do honorário…"
+        style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit"></textarea>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
+        <input type="datetime-local" id="ag_quando"
+          style="padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
+        <input id="ag_nome" placeholder="Nome deste envio (opcional)"
+          style="flex:1;min-width:160px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
+      </div>
+      <input id="ag_busca" placeholder="Procurar quem vai receber…"
+        style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
+      <div id="ag_achados" style="max-height:210px;overflow:auto;margin-top:8px"></div>
+      <div id="ag_escolhidos" class="it-meta" style="margin-top:8px"></div>
+      <button class="btn btn-gold btn-sm" id="ag_criar" style="margin-top:10px">Programar</button>
+    </div>
+    <div class="card">
+      <h3>Envios</h3>
+      ${lista.length?lista.map(L=>{
+        const marcas=[];
+        if(L.pendente) marcas.push(`<span class="chip">${L.pendente} a enviar</span>`);
+        if(L.enviando) marcas.push(`<span class="chip">${L.enviando} saindo</span>`);
+        if(L.enviada)  marcas.push(`<span class="chip" style="background:#e6f5ee;color:var(--ok)">${L.enviada} enviada(s)</span>`);
+        if(L.falhou)   marcas.push(`<span class="chip pri-alta">${L.falhou} falhou</span>`);
+        if(L.cancelada)marcas.push(`<span class="chip">${L.cancelada} cancelada(s)</span>`);
+        const falhas=L.itens.filter(i=>i.status==='falhou');
+        return `<div class="item">
+          <div class="it-top"><div class="it-title">${esc(L.nome||'Sem nome')}</div>
+            <span class="chip">${fmtDateTime(L.quando)}</span></div>
+          <div class="it-body">${esc(L.texto.slice(0,140))}${L.texto.length>140?'…':''}</div>
+          <div class="it-meta">${marcas.join('')}</div>
+          ${falhas.length?`<div class="it-body" style="color:var(--err)">${falhas.slice(0,3).map(f=>
+             esc((f.contato&&(f.contato.nome||f.contato.nome_perfil||f.contato.wa_id))||'')+': '+esc(f.erro||'')).join('<br>')}</div>`:''}
+          ${L.pendente?`<button class="btn btn-ghost btn-sm" data-cancel="${L.id}">Cancelar o que falta</button>`:''}
+        </div>`;
+      }).join(''):emptyBox('Nada programado ainda.','📅')}
+    </div>`;
+
+  // ------- escolher quem recebe -------
+  const escolhidos=[];
+  const pinta=()=>{ $('#ag_escolhidos').innerHTML = escolhidos.length
+    ? escolhidos.map(c=>`<span class="chip" data-tira="${c.id}" style="cursor:pointer">${esc(c.nome)} ✕</span>`).join('')
+    : 'Ninguém escolhido ainda.';
+    $('#ag_escolhidos').querySelectorAll('[data-tira]').forEach(el=>el.onclick=()=>{
+      const i=escolhidos.findIndex(x=>x.id===el.dataset.tira); if(i>=0) escolhidos.splice(i,1); pinta();
+    });
+  };
+  pinta();
+
+  let t=null;
+  $('#ag_busca').oninput=e=>{
+    clearTimeout(t);
+    const termo=e.target.value.trim();
+    t=setTimeout(async()=>{
+      if(termo.length<2){ $('#ag_achados').innerHTML=''; return; }
+      const {data:cs} = await sb.from('contatos')
+        .select('id,nome,nome_perfil,wa_id,eh_grupo')
+        .or(`nome.ilike.%${termo}%,nome_perfil.ilike.%${termo}%,wa_id.ilike.%${termo}%`)
+        .eq('eh_grupo',false).limit(25);
+      $('#ag_achados').innerHTML=(cs||[]).map(c=>`<div class="item" data-add="${c.id}" style="cursor:pointer;padding:7px 10px">
+        <div class="it-title">${esc(c.nome||c.nome_perfil||c.wa_id)}</div></div>`).join('')
+        || '<div class="it-body">Nenhum contato (grupos não entram).</div>';
+      $('#ag_achados').querySelectorAll('[data-add]').forEach(el=>el.onclick=()=>{
+        const c=(cs||[]).find(x=>x.id===el.dataset.add); if(!c) return;
+        if(!escolhidos.some(x=>x.id===c.id)) escolhidos.push({id:c.id,nome:c.nome||c.nome_perfil||c.wa_id});
+        pinta();
+      });
+    },300);
+  };
+
+  $('#ag_criar').onclick=async()=>{
+    const texto=$('#ag_txt').value.trim();
+    const quando=$('#ag_quando').value;
+    if(!texto)  return toast('Escreva a mensagem','');
+    if(!quando) return toast('Escolha a data e a hora','');
+    if(!escolhidos.length) return toast('Escolha quem vai receber','');
+    const q=new Date(quando);
+    if(isNaN(q)||q.getTime()<Date.now()-60000) return toast('A hora já passou','');
+    const lote=crypto.randomUUID();
+    const linhas=escolhidos.map(c=>({lote_id:lote, lote_nome:$('#ag_nome').value.trim()||null,
+      contato_id:c.id, quando:q.toISOString(), texto, criada_por:state.profile.id}));
+    const {error} = await sb.from('mensagens_agendadas').insert(linhas);
+    if(error) return toast('Não programou: '+error.message,'err');
+    toast(`Programado para ${escolhidos.length} contato(s)`,'');
+    await atdAgendadas();
+  };
+
+  alvo.querySelectorAll('[data-cancel]').forEach(b=>b.onclick=async()=>{
+    if(!confirm('Cancelar as mensagens deste envio que ainda não saíram?')) return;
+    const {error} = await sb.from('mensagens_agendadas')
+      .update({status:'cancelada'}).eq('lote_id',b.dataset.cancel).eq('status','pendente');
+    if(error) return toast('Não cancelou: '+error.message,'err');
+    await atdAgendadas();
+  });
 }
 
 /* ------------------------------------------------------------------ CONEXÃO
