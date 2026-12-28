@@ -252,6 +252,7 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
 .atd-citar{background:none;border:0;cursor:pointer;color:inherit;opacity:.55;font-size:13px;
   padding:0 0 0 8px}
 .atd-citar:hover{opacity:1}
+.atd-apagada{background:transparent;border-style:dashed;opacity:.7}
 .atd-citando{display:flex;align-items:center;gap:8px;justify-content:space-between;
   border-left:3px solid var(--gold,#b8903f);padding:6px 8px;margin-top:10px;font-size:13px;
   background:rgba(127,127,127,.08);border-radius:0 8px 8px 0}
@@ -2467,7 +2468,7 @@ async function atdAbrir(id){
   }
 
   const {data:crus,error} = await sb.from('mensagens')
-    .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
+    .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,apagada_em,apagada_por,wa_message_id,legenda_wa_message_id,importada_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
     .in('conversa_id',idsConversa)
     .order('criado_em',{ascending:false}).limit(ATD.limiteMsgs);
   if(passou()) return;
@@ -2476,6 +2477,13 @@ async function atdAbrir(id){
   // Veio do mais novo para o mais antigo por causa do limite — na tela, o
   // histórico lê de cima para baixo.
   const msgs=(crus||[]).slice().reverse();
+  // Quem apagou pode não estar atendendo ninguém agora: busca o nome que falta.
+  const semNome=[...new Set(msgs.map(m=>m.apagada_por).filter(u=>u && !ATD.nomes[u]))];
+  if(semNome.length){
+    const {data:eq} = await sb.from('equipe').select('user_id,nome').in('user_id',semNome);
+    (eq||[]).forEach(e=>ATD.nomes[e.user_id]=e.nome);
+    if(passou()) return;
+  }
   // Chegou no limite: pode haver mais atrás. Um ano de conversa com um cliente
   // antigo não cabe de uma vez, e carregar tudo sempre deixaria a tela lenta
   // para o caso comum, que é olhar os últimos dias.
@@ -2543,6 +2551,7 @@ async function atdAbrir(id){
       }
       const extras=[]; if(m.editada_em) extras.push('editada');
       if(m.apagada_pelo_cliente_em) extras.push('apagada pelo cliente');
+      if(m.apagada_em) extras.push(`🚫 apagada para o cliente por ${esc(ATD.nomes[m.apagada_por]||'equipe')} em ${atdHora(m.apagada_em)}`);
       // Citação: em conversa longa, e principalmente em grupo, a resposta sem
       // citação não diz a que se refere. Ela viaja até o WhatsApp do cliente.
       const cit = m.responde_a ? `<div class="atd-cit">${esc((m.responde_a.corpo||m.responde_a.midia_nome||'anexo').slice(0,120))}</div>` : '';
@@ -2550,8 +2559,10 @@ async function atdAbrir(id){
       // cliente, e o servidor recusa citar mensagem de outro atendimento.
       const citar = (m.direcao==='entrada' && souEu && m.conversa_id===id)
         ? `<button class="atd-citar" data-citar="${m.id}" title="Responder citando">↩</button>` : '';
-      return divisor+`<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${cit}${texto}${anexo}
-        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${atdEntrega(m)}${citar}</div></div>`;
+      const apagar = atdPodeApagar(m,c)
+        ? `<button class="atd-citar" data-apagar="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">🗑</button>` : '';
+      return divisor+`<div class="atd-b ${classe}${m.apagada_em?' atd-apagada':''}">${autor?`<div class="au">${autor}</div>`:''}${cit}${m.apagada_em&&texto?`<s>${texto}</s>`:texto}${anexo}
+        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${m.apagada_em?'':atdEntrega(m)}${citar}${apagar}</div></div>`;
     }).join(''); })()}`;
   const compHtml=`${encerrada
       ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — ${atendo?'reabra':'comece um atendimento'} para responder.</div>`
@@ -2643,6 +2654,9 @@ async function atdAbrir(id){
     ATD.citando={id:m.id, resumo:(m.corpo||m.midia_nome||'anexo').slice(0,90)};
     atdAbrir(id);
   });
+  alvo.querySelectorAll('[data-apagar]').forEach(b=>b.onclick=()=>{
+    const m=(msgs||[]).find(x=>x.id===b.dataset.apagar); if(m) atdApagar(m,b);
+  });
   // Só quem atende (ou qualquer um, enquanto está na fila) dá a conversa por
   // lida. A gestão espiando a conversa de alguém não pode apagar o aviso dela.
   if((c.nao_lidas||0)>0 && (souEu || (!c.atendente_id && atendo))){
@@ -2720,6 +2734,41 @@ async function atdAcao(acao,c){
     const destino=destinos[i-1];
     return atdTransferir(c,destino.id,false);
   }
+}
+
+/* Quem vê a lixeira: quem escreveu; na automática e na escrita pelo celular,
+   que não têm autor, quem está atendendo; e a gerência. O servidor confere. */
+function atdPodeApagar(m,c){
+  if(m.direcao!=='saida' || m.apagada_em || !m.wa_message_id || m.importada_em) return false;
+  return isGer() || m.autor_id===state.profile.id || (!m.autor_id && c.atendente_id===state.profile.id);
+}
+
+/* Apaga para todos: some do WhatsApp do cliente e fica marcada no histórico. */
+async function atdApagar(m,btn){
+  if(btn.disabled) return;
+  if(Date.now()-new Date(m.criado_em).getTime() > 2*24*60*60*1000)
+    return toast('Já passaram 2 dias do envio e o WhatsApp não deixa mais apagar para o cliente','err');
+  const trecho=(m.corpo||m.midia_nome||'anexo').slice(0,120);
+  // Documento enviado antes desta versão: o texto saiu numa mensagem à parte,
+  // sem o código dela guardado.
+  const solta = m.corpo && m.midia_nome && !m.legenda_wa_message_id && !/^(image|video)$/.test(m.tipo)
+    ? '\n\nAtenção: o texto que acompanhou este arquivo saiu em mensagem separada e continua no WhatsApp do cliente.' : '';
+  if(!confirm(`Apagar esta mensagem para o cliente?\n\n"${trecho}"\n\nEla some do WhatsApp do cliente, onde aparece "mensagem apagada". Aqui no histórico ela continua, marcada como apagada.${solta}`)) return;
+  btn.disabled=true;
+  try{
+    const {data:{session}} = await sb.auth.getSession();
+    const r=await fetch(SUPABASE_URL+'/functions/v1/atendimento/apagar',{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+      body:JSON.stringify({mensagem_id:m.id})
+    });
+    const resp=await r.json();
+    if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
+    toast('Mensagem apagada','ok');
+    await atdCarregar();
+  }catch(err){
+    toast('Não consegui apagar: '+err.message,'err');
+  }finally{ btn.disabled=false; }
 }
 
 async function atdEnviar(){
@@ -4188,7 +4237,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v69';
+const APP_VERSAO='record-conecta-v70';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
