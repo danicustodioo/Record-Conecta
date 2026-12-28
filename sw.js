@@ -1,7 +1,7 @@
 /* Record Conecta — Service Worker (PWA)
    Cacheia a "casca" do app para abrir rápido/offline.
    Os dados (Supabase, Google, fontes) sempre vão pela rede. */
-const CACHE = 'record-conecta-v68';
+const CACHE = 'record-conecta-v69';
 const SHELL = [
   './',
   './index.html',
@@ -88,13 +88,16 @@ self.addEventListener('push', (e) => {
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
-  const target = (e.notification.data && e.notification.data.url) || './';
+  // Aviso de tarefa (nova, vencendo ou atrasada) leva para a tela de tarefas.
+  const tarefa = /^tarefa-/.test(e.notification.tag || '');
+  const target = tarefa ? './?tela=tarefas' : (e.notification.data && e.notification.data.url) || './';
   const conversa = e.notification.data && e.notification.data.conversa;
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
       for (const c of list) {
         if (!('focus' in c)) continue;
         if (conversa) c.postMessage({ tipo: 'abrir-conversa', conversa });
+        if (tarefa) c.postMessage({ tipo: 'abrir-tarefas' });
         return c.focus();
       }
       if (self.clients.openWindow) return self.clients.openWindow(target);
