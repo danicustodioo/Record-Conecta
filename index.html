@@ -1971,6 +1971,12 @@ function atdSetoresVisiveis(){
   if(isGer()) return ATD.setores;
   return ATD.setores.filter(s=>s.padrao || ATD.meus.includes(s.id));
 }
+/* Grupo toda a equipe lê (decisão da Dani, 28/12/2026). Atender continua sendo
+   do setor da conversa; o banco recusa o resto, e isto evita oferecer botão
+   que não vai funcionar. */
+function atdPodeAtender(c){
+  return isGer() || c.atendente_id===state.profile.id || atdSetoresVisiveis().some(s=>s.id===c.setor_id);
+}
 function atdHora(t){
   if(!t) return '';
   const d=new Date(t);
@@ -2129,8 +2135,9 @@ function atdVisiveis(){
     // mesmo cliente produzem duas versões de uma resposta. A gerência
     // continua vendo tudo.
     const pode=new Set(atdSetoresVisiveis().map(s=>s.id));
-    itens=itens.filter(c=>pode.has(c.setor_id)
-      && (!c.atendente_id || c.atendente_id===state.profile.id));
+    // Grupo é a exceção: toda a equipe lê, atendido por quem for.
+    itens=itens.filter(c=>(c.contato && c.contato.eh_grupo) || (pode.has(c.setor_id)
+      && (!c.atendente_id || c.atendente_id===state.profile.id)));
   }
   return itens;
 }
@@ -2193,7 +2200,7 @@ function atdLista(){
 // quem atende. "Manter aqui" cala esse assunto até o fim do atendimento.
 function atdSugestao(c){
   const pode = c.status!=='encerrada' && (!c.atendente_id || c.atendente_id===state.profile.id || isGer());
-  if(!c.sugestao_setor_id || !pode) return '';
+  if(!c.sugestao_setor_id || !pode || !atdPodeAtender(c)) return '';
   const nome=esc(atdNomeSetor(c.sugestao_setor_id));
   return `<div class="it-body" style="background:#fdf4e3;color:#8a6400;border-radius:10px;padding:9px 12px;margin:8px 0;font-size:13px">
     Este assunto parece ser do setor <b>${nome}</b>${c.sugestao_palavra?` (“${esc(c.sugestao_palavra)}”)`:''}. Só a equipe vê este aviso.
@@ -2276,7 +2283,12 @@ async function atdAbrir(id){
 
   const encerrada = c.status === 'encerrada';
   const acoes=[];
-  if(encerrada) acoes.push('<button class="btn btn-ghost btn-sm" data-a="reabrir">Reabrir conversa</button>');
+  const atendo = atdPodeAtender(c);
+  // Grupo de outro setor, sem ninguém atendendo: dá para começar um atendimento
+  // no próprio setor. O banco recusa se houver outro aberto.
+  if(encerrada && !atendo) acoes.push('<button class="btn btn-ghost btn-sm" data-a="iniciar">Começar atendimento</button>');
+  else if(!atendo){}
+  else if(encerrada) acoes.push('<button class="btn btn-ghost btn-sm" data-a="reabrir">Reabrir conversa</button>');
   else if(!c.atendente_id) acoes.push('<button class="btn btn-gold btn-sm" data-a="assumir">Assumir</button>');
   // A gerência pode tomar para si uma conversa que já está com alguém. Fica
   // registrado na conversa quem tirou de quem: tomar sem deixar rastro é o
@@ -2334,7 +2346,7 @@ async function atdAbrir(id){
         <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${atdEntrega(m)}${citar}</div></div>`;
     }).join(''); })()}`;
   const compHtml=`${encerrada
-      ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — reabra para responder.</div>`
+      ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — ${atendo?'reabra':'comece um atendimento'} para responder.</div>`
       : souEu
       ? `${ATD.citando?`<div class="atd-citando"><div>↩ ${esc(ATD.citando.resumo)}</div>
              <button class="btn btn-ghost btn-sm" id="atd_descitar">✕</button></div>`:''}
@@ -2349,6 +2361,7 @@ async function atdAbrir(id){
            <button class="btn btn-gold" id="atd_env">Enviar</button></div>`
       : `<div class="it-body" style="text-align:center;opacity:.8">${c.atendente_id
           ? `Em atendimento por <b>${esc(ATD.nomes[c.atendente_id]||'outra pessoa')}</b>. Para responder, a conversa precisa ser transferida para você.`
+          : !atendo ? `Este grupo está na fila do setor <b>${esc(atdNomeSetor(c.setor_id))}</b>. Você pode ler; quem responde é o setor.`
           : 'Clique em <b>Assumir</b> para responder esta conversa.'}</div>`}`;
 
   // Mensagem nova de qualquer cliente passa por aqui. Se a conversa já está na
@@ -2424,7 +2437,7 @@ async function atdAbrir(id){
   });
   // Só quem atende (ou qualquer um, enquanto está na fila) dá a conversa por
   // lida. A gestão espiando a conversa de alguém não pode apagar o aviso dela.
-  if((c.nao_lidas||0)>0 && (souEu || !c.atendente_id)){
+  if((c.nao_lidas||0)>0 && (souEu || (!c.atendente_id && atendo))){
     await sb.from('conversas').update({nao_lidas:0}).eq('id',id);
     c.nao_lidas=0;
   }
@@ -2437,7 +2450,10 @@ async function atdAcao(acao,c){
     return ATD.modo==='quadro' ? atdQuadro() : atdLista();
   }
 
+  if(acao==='iniciar') return atdIniciar(c.contato.id);
+
   if(acao==='assumir'){
+    if(!atdPodeAtender(c)) return toast('Este grupo é de outro setor: você pode ler, mas quem atende é o setor '+atdNomeSetor(c.setor_id),'err');
     const anterior = c.atendente_id;
     if(anterior && anterior!==state.profile.id){
       const quem = ATD.nomes[anterior] || 'outra pessoa';
@@ -3962,7 +3978,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v66';
+const APP_VERSAO='record-conecta-v67';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
