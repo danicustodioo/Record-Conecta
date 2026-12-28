@@ -2560,7 +2560,7 @@ async function atdAbrir(id){
   }
 
   const {data:crus,error} = await sb.from('mensagens')
-    .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,apagada_em,apagada_por,wa_message_id,legenda_wa_message_id,importada_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
+    .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,apagada_em,apagada_por,wa_message_id,legenda_wa_message_id,importada_em,responde_a_id')
     .in('conversa_id',idsConversa)
     .order('criado_em',{ascending:false}).limit(ATD.limiteMsgs);
   if(passou()) return;
@@ -2569,6 +2569,16 @@ async function atdAbrir(id){
   // Veio do mais novo para o mais antigo por causa do limite — na tela, o
   // histórico lê de cima para baixo.
   const msgs=(crus||[]).slice().reverse();
+  // Mensagem citada: quase sempre já está na tela; a que ficou para trás do
+  // limite é buscada à parte. Pedir as duas juntas (mensagens dentro de
+  // mensagens) devolvia uma lista vazia, e toda mensagem parecia citar um anexo.
+  const citadas={}; msgs.forEach(m=>{ citadas[m.id]=m; });
+  const faltaCitada=[...new Set(msgs.map(m=>m.responde_a_id).filter(x=>x && !citadas[x]))];
+  if(faltaCitada.length){
+    const {data:qs} = await sb.from('mensagens').select('id,tipo,corpo,midia_nome').in('id',faltaCitada);
+    (qs||[]).forEach(q=>{ citadas[q.id]=q; });
+    if(passou()) return;
+  }
   // Quem apagou pode não estar atendendo ninguém agora: busca o nome que falta.
   const semNome=[...new Set(msgs.map(m=>m.apagada_por).filter(u=>u && !ATD.nomes[u]))];
   if(semNome.length){
@@ -2646,7 +2656,7 @@ async function atdAbrir(id){
       if(m.apagada_em) extras.push(`🚫 apagada para o cliente por ${esc(ATD.nomes[m.apagada_por]||'equipe')} em ${atdHora(m.apagada_em)}`);
       // Citação: em conversa longa, e principalmente em grupo, a resposta sem
       // citação não diz a que se refere. Ela viaja até o WhatsApp do cliente.
-      const cit = m.responde_a ? `<div class="atd-cit">${esc((m.responde_a.corpo||m.responde_a.midia_nome||'anexo').slice(0,120))}</div>` : '';
+      const cit = m.responde_a_id ? `<div class="atd-cit">${esc(atdResumoMsg(citadas[m.responde_a_id]).slice(0,120))}</div>` : '';
       // Citar só vale no atendimento atual: a citação viaja para o WhatsApp do
       // cliente, e o servidor recusa citar mensagem de outro atendimento.
       const citar = (m.direcao==='entrada' && souEu && m.conversa_id===id)
@@ -2745,7 +2755,7 @@ async function atdAbrir(id){
   }
   alvo.querySelectorAll('[data-citar]').forEach(b=>b.onclick=()=>{
     const m=(msgs||[]).find(x=>x.id===b.dataset.citar); if(!m) return;
-    ATD.citando={id:m.id, resumo:(m.corpo||m.midia_nome||'anexo').slice(0,90)};
+    ATD.citando={id:m.id, resumo:atdResumoMsg(m).slice(0,90)};
     atdAbrir(id);
   });
   alvo.querySelectorAll('[data-apagar]').forEach(b=>b.onclick=()=>{
@@ -2839,6 +2849,13 @@ async function atdAcao(acao,c){
 function atdPodeApagar(m,c){
   if(m.direcao!=='saida' || m.apagada_em || !m.wa_message_id || m.importada_em) return false;
   return isGer() || m.autor_id===state.profile.id || (!m.autor_id && c.atendente_id===state.profile.id);
+}
+
+/* O que mostrar de uma mensagem quando ela é citada, como no WhatsApp. */
+function atdResumoMsg(m){
+  if(!m) return 'Mensagem não encontrada';
+  return m.corpo || m.midia_nome || ({image:'📷 Foto',audio:'🎤 Áudio',video:'🎬 Vídeo',document:'📄 Documento',
+    sticker:'Figurinha',call:'📞 Ligação',location:'📍 Localização',contacts:'👤 Contato'})[m.tipo] || 'Mensagem sem texto';
 }
 
 /* Apaga para todos: some do WhatsApp do cliente e fica marcada no histórico. */
@@ -4428,7 +4445,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v78';
+const APP_VERSAO='record-conecta-v79';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
