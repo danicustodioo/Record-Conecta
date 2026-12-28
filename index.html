@@ -2159,7 +2159,9 @@ function atdLista(){
   if(ATD.setor==='grupos') itens=itens.filter(c=>c.contato&&c.contato.eh_grupo);
   else if(ATD.setor!=='todos') itens=itens.filter(c=>c.setor_id===ATD.setor);
   const abertas=itens.length;
-  if(ATD.setor==='todos'||ATD.setor==='grupos'){
+  // Em "Todas" só conversa aberta; a lista completa de grupos fica no botão
+  // Grupos (pedido da Dani, 28/12/2026).
+  if(ATD.setor==='grupos'){
     itens=[...itens,...atdGruposParados()]
       .sort((a,b)=>new Date(b.ultima_mensagem_em||0)-new Date(a.ultima_mensagem_em||0));
   }
@@ -3978,7 +3980,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v67';
+const APP_VERSAO='record-conecta-v68';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
