@@ -1,7 +1,7 @@
 /* Record Conecta — Service Worker (PWA)
    Cacheia a "casca" do app para abrir rápido/offline.
    Os dados (Supabase, Google, fontes) sempre vão pela rede. */
-const CACHE = 'record-conecta-v63';
+const CACHE = 'record-conecta-v64';
 const SHELL = [
   './',
   './index.html',
@@ -63,6 +63,7 @@ self.addEventListener('push', (e) => {
   let data = {};
   try { data = e.data ? e.data.json() : {}; } catch (_) { data = { body: e.data ? e.data.text() : '' }; }
   const title = data.title || 'Record Conecta';
+  const conversa = data.tipo === 'atendimento' ? data.conversa : null;
   const options = {
     body: data.body || '',
     icon: './icon-192.png',
@@ -70,17 +71,32 @@ self.addEventListener('push', (e) => {
     tag: data.tag || 'evento',
     renotify: true,
     vibrate: [80, 40, 80],
-    data: { url: data.url || './' },
+    data: { url: data.url || './', conversa },
   };
-  e.waitUntil(self.registration.showNotification(title, options));
+  if (!conversa) { e.waitUntil(self.registration.showNotification(title, options)); return; }
+  e.waitUntil((async () => {
+    if (self.navigator.setAppBadge && data.total) await self.navigator.setAppBadge(data.total).catch(() => {});
+    // Com o app na frente da pessoa, ele mesmo mostra o cartão e toca. O Safari
+    // corta os avisos de quem recebe um e não mostra, então lá mostra sempre.
+    const ua = self.navigator.userAgent;
+    const safari = /safari/i.test(ua) && !/chrome|android/i.test(ua);
+    const abas = await self.clients.matchAll({ type: 'window' });
+    if (!safari && abas.some((c) => c.focused)) return;
+    await self.registration.showNotification(title, options);
+  })());
 });
 
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const target = (e.notification.data && e.notification.data.url) || './';
+  const conversa = e.notification.data && e.notification.data.conversa;
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
-      for (const c of list) { if ('focus' in c) return c.focus(); }
+      for (const c of list) {
+        if (!('focus' in c)) continue;
+        if (conversa) c.postMessage({ tipo: 'abrir-conversa', conversa });
+        return c.focus();
+      }
       if (self.clients.openWindow) return self.clients.openWindow(target);
     })
   );

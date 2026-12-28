@@ -213,6 +213,23 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
   .content{padding-bottom:calc(74px + env(safe-area-inset-bottom, 0px))}
 }
 
+/* ---------- Avisos de conversa nova ---------- */
+.av-n{margin-left:auto;min-width:21px;height:21px;padding:0 6px;border-radius:11px;background:#d1553f;color:#fff;
+  font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}
+.bn-item{position:relative}
+.bn-item .av-n{position:absolute;top:4px;left:50%;margin-left:5px;min-width:17px;height:17px;padding:0 4px;font-size:10px}
+#avisos{position:fixed;top:calc(14px + env(safe-area-inset-top,0px));right:14px;z-index:85;display:flex;flex-direction:column;
+  gap:10px;width:min(340px,calc(100vw - 28px))}
+.av-card{background:#fff;color:var(--ink);border-left:5px solid var(--ok);border-radius:12px;
+  box-shadow:0 12px 34px rgba(20,40,64,.28);display:flex;align-items:flex-start;animation:tin .2s}
+.av-abrir{flex:1;min-width:0;text-align:left;color:inherit;padding:12px 4px 12px 14px}
+.av-abrir small{display:block;color:var(--muted);font-size:11.5px;font-weight:600;margin-bottom:2px}
+.av-abrir b,.av-abrir span{display:block;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.av-abrir span{font-size:13px;margin-top:2px}
+.av-fechar{color:var(--muted);padding:10px 12px;font-size:15px}
+#avFaixa{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:#fdf4e3;color:#6d5000;
+  padding:10px 24px;font-size:13.5px;border-bottom:1px solid #eedfb8}
+#avFaixa div{flex:1;min-width:220px}
 /* ---------- Atendimento ---------- */
 .atd-chips{display:flex;gap:6px;overflow-x:auto;padding-bottom:10px;margin-bottom:12px}
 .atd-chip{border:1px solid var(--line);background:transparent;color:inherit;border-radius:20px;
@@ -287,7 +304,7 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
       <button class="nav-item" data-view="resultados"><span class="ic">✎</span> Resultados</button>
       <button class="nav-item" data-view="tarefas"><span class="ic">✔</span> Tarefas</button>
       <button class="nav-item" data-view="estudos"><span class="ic">⧗</span> Estudos 2027</button>
-      <button class="nav-item" data-view="atendimento"><span class="ic">💬</span> Atendimento</button>
+      <button class="nav-item" data-view="atendimento"><span class="ic">💬</span> Atendimento<span class="av-n hidden" data-avisos></span></button>
       <div class="nav-sec">Pessoal</div>
       <button class="nav-item" data-view="agenda"><span class="ic">🗓</span> Minha Agenda</button>
       <button class="nav-item" data-view="setor"><span class="ic">◐</span> <span id="nav-setor-label">Meu Setor</span></button>
@@ -312,6 +329,7 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
         <button class="btn btn-ghost btn-sm" id="refreshBtn" title="Atualizar">⟳ Atualizar</button>
       </div>
     </div>
+    <div id="avFaixa" class="hidden"></div>
     <div class="content" id="content"></div>
   </div>
 
@@ -320,11 +338,12 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
     <button class="bn-item" data-view="calendario"><span class="bn-ic">▦</span>Calendário</button>
     <button class="bn-item" data-view="agenda"><span class="bn-ic">🗓</span>Agenda</button>
     <button class="bn-item" data-view="setor"><span class="bn-ic">◐</span>Setor</button>
-    <button class="bn-item" id="bnMenu"><span class="bn-ic">☰</span>Menu</button>
+    <button class="bn-item" id="bnMenu"><span class="bn-ic">☰</span>Menu<span class="av-n hidden" data-avisos></span></button>
   </nav>
 </div>
 
 <div id="toast"></div>
+<div id="avisos" aria-live="polite"></div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
@@ -390,6 +409,7 @@ async function boot(){
   // Depois de atualizar a versão, volta para a tela em que a pessoa estava.
   const volta=sessionStorage.getItem('rc_volta'); sessionStorage.removeItem('rc_volta');
   go(VIEW_META[volta]?volta:'inicio');
+  avisosIniciar();
   $('#loading').classList.add('hidden');
 }
 
@@ -401,6 +421,7 @@ function setupRealtime(){
     if(state.channel) sb.removeChannel(state.channel);
     state.channel = sb.channel('rc-live')
       .on('postgres_changes',{event:'*',schema:'public'}, (ev)=>{
+        if(ev.table==='mensagens' || ev.table==='conversas') avisosLogo();
         // No Atendimento a tela nunca é refeita por evento: apagaria o que a
         // pessoa está digitando. Lá quem atualiza, por partes, é atdTempoReal.
         // E mensagem de cliente não muda nada nas outras telas.
@@ -2345,7 +2366,9 @@ async function atdAbrir(id){
     ATD.citando={id:m.id, resumo:(m.corpo||m.midia_nome||'anexo').slice(0,90)};
     atdAbrir(id);
   });
-  if((c.nao_lidas||0)>0){
+  // Só quem atende (ou qualquer um, enquanto está na fila) dá a conversa por
+  // lida. A gestão espiando a conversa de alguém não pode apagar o aviso dela.
+  if((c.nao_lidas||0)>0 && (souEu || !c.atendente_id)){
     await sb.from('conversas').update({nao_lidas:0}).eq('id',id);
     c.nao_lidas=0;
   }
@@ -3884,7 +3907,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v63';
+const APP_VERSAO='record-conecta-v64';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
@@ -3946,6 +3969,7 @@ async function updateNotifBtn(){
   // Mostra "Ativar avisos" se ainda não permitiu OU se não há assinatura ativa (ex.: após reinstalar o app)
   const ok = Notification.permission==='granted' && hasSub;
   b.classList.toggle('hidden', ok);
+  avisosFaixa(ok);
 }
 // Recria a assinatura de push automaticamente se ela sumiu (ex.: app reinstalado no iPhone)
 async function ensurePushSubscription(){
@@ -3988,6 +4012,154 @@ async function notifyEvento(rec){
   }catch(e){ /* não bloqueia */ }
 }
 document.addEventListener('click',(e)=>{ if(e.target&&e.target.id==='notifBtn') enableNotifications(); });
+
+/* ============================================================
+   AVISOS DE CONVERSA NOVA (como no WhatsApp)
+
+   Quem decide quais conversas chamam cada pessoa é o banco (meus_alertas):
+   a do setor dela que está na fila, a que ela atende e a Triagem. Aqui só se
+   mostra: contador, cartão no canto e som. Nada disto refaz a tela. Com o app
+   fechado, o aviso chega pela função notificar-atendimento.
+============================================================ */
+const AVISOS={ vistos:null, primeiraVez:{}, relogio:null, rodando:false, denovo:false, ctx:null, abrir:null, ligado:false };
+function avisosLogo(espera=800){
+  if(AVISOS.relogio) return;
+  AVISOS.relogio=setTimeout(()=>{ AVISOS.relogio=null; avisosAtualizar(); },espera);
+}
+async function avisosAtualizar(){
+  if(!state.profile) return;
+  if(AVISOS.rodando){ AVISOS.denovo=true; return; }
+  AVISOS.rodando=true;
+  try{
+    const {data,error}=await sb.rpc('meus_alertas');
+    if(error||!data) return;
+    avisosContador(data.length);
+    avisosLimpar(new Set(data.map(a=>a.conversa_id)));
+    if(!AVISOS.vistos){
+      // Ao abrir o app não toca: só diz quantas já estavam esperando.
+      AVISOS.vistos=new Map(data.map(a=>[a.conversa_id,Date.parse(a.marco)]));
+      if(data.length && !AVISOS.abrir) avisosResumo(data.length);
+      return;
+    }
+    const novos=[]; let voltar=false;
+    data.forEach(a=>{
+      const marco=Date.parse(a.marco);
+      if((AVISOS.vistos.get(a.conversa_id)||0)>=marco) return;
+      // Mensagem recém-chegada na Triagem ainda pode ser levada ao setor certo
+      // pela leitura automática: espera um pouco para não chamar todo mundo.
+      if(a.triagem && !a.transferida){
+        const desde=AVISOS.primeiraVez[a.conversa_id] || (AVISOS.primeiraVez[a.conversa_id]=Date.now());
+        if(Date.now()-desde<5000){ voltar=true; return; }
+      }
+      delete AVISOS.primeiraVez[a.conversa_id];
+      AVISOS.vistos.set(a.conversa_id,marco);
+      const lendo = state.view==='atendimento' && ATD.aba==='conversas' && ATD.abertaId===a.conversa_id
+        && document.visibilityState==='visible' && document.hasFocus();
+      if(!lendo) novos.push(a);
+    });
+    if(novos.length){ novos.reverse().forEach(avisosCartao); avisosSom(); }
+    if(voltar) avisosLogo(2500);
+  }catch(e){ /* sem internet: a próxima volta tenta de novo */ }
+  finally{
+    AVISOS.rodando=false;
+    if(AVISOS.denovo){ AVISOS.denovo=false; avisosLogo(); }
+  }
+}
+function avisosContador(n){
+  document.querySelectorAll('[data-avisos]').forEach(b=>{ b.textContent=n>99?'99+':n; b.classList.toggle('hidden',!n); });
+  document.title=(n?`(${n}) `:'')+AVISOS.titulo;
+  try{ const p = n ? navigator.setAppBadge&&navigator.setAppBadge(n) : navigator.clearAppBadge&&navigator.clearAppBadge(); if(p) p.catch(()=>{}); }catch(e){}
+}
+// Conversa respondida ou assumida por outra pessoa: some o cartão e também o
+// aviso que ficou na tela do computador ou do celular.
+async function avisosLimpar(ativas){
+  document.querySelectorAll('#avisos [data-conversa]').forEach(c=>{ if(!ativas.has(c.dataset.conversa)) c.remove(); });
+  try{
+    const reg=await navigator.serviceWorker.getRegistration();
+    (await reg.getNotifications()).forEach(n=>{ if(n.data&&n.data.conversa&&!ativas.has(n.data.conversa)) n.close(); });
+  }catch(e){}
+}
+function avisosPor(chave,html,abrir){
+  const cx=$('#avisos');
+  [...cx.children].forEach(c=>{ if(c.dataset.conversa===chave || c.dataset.resumo) c.remove(); });
+  while(cx.children.length>=4) cx.firstChild.remove();
+  const c=el('div','av-card',`<button class="av-abrir">${html}</button><button class="av-fechar" aria-label="Fechar aviso">✕</button>`);
+  if(chave) c.dataset.conversa=chave; else c.dataset.resumo='1';
+  c.querySelector('.av-abrir').onclick=()=>{ if(abrir()!==false) c.remove(); };
+  c.querySelector('.av-fechar').onclick=()=>c.remove();
+  cx.appendChild(c);
+  setTimeout(()=>c.remove(),20000);
+}
+function avisosCartao(a){
+  avisosPor(a.conversa_id,
+    `<small>💬 ${a.transferida?'Transferida para você':'Mensagem nova'} · ${esc(a.setor||'')}</small><b>${esc(a.nome)}</b><span>${esc(a.resumo)}</span>`,
+    ()=>abrirConversa(a.conversa_id));
+}
+function avisosResumo(n){
+  avisosPor('',`<small>💬 Atendimento</small><b>${n===1?'1 conversa esperando você':n+' conversas esperando você'}</b><span>Toque para ver</span>`,
+    ()=>{ if($('#modalBg')) return false; if(state.view!=='atendimento'){ ATD.aba='conversas'; ATD.abertaId=null; go('atendimento'); } });
+}
+function abrirConversa(id){
+  if(!state.profile){ AVISOS.abrir=id; return; }
+  if($('#modalBg')){ toast('Feche a janela aberta para ver a conversa'); return false; }
+  if(ATD.gravando){ toast('Termine o áudio antes de trocar de conversa'); return false; }
+  if(state.view==='atendimento' && ATD.aba==='conversas' && ATD.abertaId===id) return;
+  ATD.aba='conversas'; ATD.abertaId=id; ATD.limiteMsgs=300; ATD.citando=null;
+  go('atendimento');
+}
+// O navegador só libera som depois do primeiro toque na página.
+function avisosLiberarSom(){
+  try{
+    AVISOS.ctx=AVISOS.ctx||new (window.AudioContext||window.webkitAudioContext)();
+    if(AVISOS.ctx.state!=='running') AVISOS.ctx.resume().catch(()=>{});
+  }catch(e){}
+}
+['pointerdown','keydown'].forEach(t=>document.addEventListener(t,avisosLiberarSom,{capture:true,passive:true}));
+async function avisosSom(){
+  const tocar=()=>{
+    // Com o app aberto em duas abas, só uma toca.
+    if(Date.now()-(+localStorage.getItem('rc_som')||0)<2500) return;
+    avisosLiberarSom();
+    const x=AVISOS.ctx; if(!x || x.state!=='running') return;
+    localStorage.setItem('rc_som',Date.now());
+    [[880,0],[1318,.16]].forEach(([hz,q])=>{
+      const o=x.createOscillator(), g=x.createGain(), t=x.currentTime+q;
+      o.type='sine'; o.frequency.value=hz;
+      g.gain.setValueAtTime(.0001,t); g.gain.exponentialRampToValueAtTime(.35,t+.015); g.gain.exponentialRampToValueAtTime(.0001,t+.45);
+      o.connect(g).connect(x.destination); o.start(t); o.stop(t+.5);
+    });
+  };
+  try{ navigator.locks ? await navigator.locks.request('rc_som',tocar) : tocar(); }catch(e){}
+}
+// Sem a permissão do navegador, ninguém é avisado com o app fechado. O botão do
+// topo passava despercebido; a faixa explica e pede uma vez por dia.
+function avisosFaixa(ok){
+  const f=$('#avFaixa'); if(!f) return;
+  if(ok || Date.now()-(+localStorage.getItem('rc_faixa')||0)<20*3600*1000){ f.classList.add('hidden'); return; }
+  const bloqueado=Notification.permission==='denied';
+  f.innerHTML=`<div>${bloqueado
+      ? '🔕 <b>Os avisos estão bloqueados neste aparelho.</b> Clique no cadeado ao lado do endereço, permita as notificações e atualize a página.'
+      : '🔔 <b>Ative os avisos</b> para saber de mensagem de cliente mesmo com o app fechado ou em outra janela.'}</div>
+    ${bloqueado?'':'<button class="btn btn-primary btn-sm" style="width:auto" id="avLigar">Ativar avisos</button>'}
+    <button class="btn btn-ghost btn-sm" id="avDepois">Agora não</button>`;
+  if(!bloqueado) $('#avLigar').onclick=enableNotifications;
+  $('#avDepois').onclick=()=>{ localStorage.setItem('rc_faixa',Date.now()); f.classList.add('hidden'); };
+  f.classList.remove('hidden');
+}
+AVISOS.titulo=document.title;
+AVISOS.abrir=new URLSearchParams(location.search).get('conversa');
+if(AVISOS.abrir) history.replaceState(null,'',location.pathname);
+if('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message',e=>{
+  if(e.data && e.data.tipo==='abrir-conversa') abrirConversa(e.data.conversa);
+});
+function avisosIniciar(){
+  avisosAtualizar().then(()=>{ if(AVISOS.abrir){ const id=AVISOS.abrir; AVISOS.abrir=null; abrirConversa(id); } });
+  if(AVISOS.ligado) return;
+  AVISOS.ligado=true;
+  // Rede de segurança: se o aviso ao vivo cair, o contador se acerta sozinho.
+  setInterval(avisosAtualizar,60*1000);
+  document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') avisosLogo(100); });
+}
 
 /* ============================================================
    START
