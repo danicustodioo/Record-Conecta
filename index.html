@@ -371,7 +371,8 @@ const el = (t,c,h)=>{const e=document.createElement(t);if(c)e.className=c;if(h!=
 const esc = s => (s==null?'':String(s)).replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 function toast(msg,type=''){const t=el('div','toast '+type,esc(msg));$('#toast').appendChild(t);setTimeout(()=>t.remove(),3200);}
 function initials(n){return (n||'?').trim().split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase();}
-function fmtDate(d){if(!d)return '';const x=new Date(d);return x.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric'});}
+// Data sem hora (prazo) é o dia do calendário: lida como UTC, apareceria um dia antes no Brasil.
+function fmtDate(d){if(!d)return '';const x=new Date(/^\d{4}-\d{2}-\d{2}$/.test(d)?d+'T00:00:00':d);return x.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',year:'numeric'});}
 function fmtDateTime(d){if(!d)return '';const x=new Date(d);return x.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})+' '+x.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});}
 function fmtTime(d){if(!d)return '';return new Date(d).toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'});}
 function depChip(d){return `<span class="chip dep-${d}">${DEPTS_TODOS[d]||d}</span>`;}
@@ -408,7 +409,9 @@ async function boot(){
   updateNotifBtn();
   // Depois de atualizar a versão, volta para a tela em que a pessoa estava.
   const volta=sessionStorage.getItem('rc_volta'); sessionStorage.removeItem('rc_volta');
-  go(VIEW_META[volta]?volta:'inicio');
+  const doAviso=new URLSearchParams(location.search).get('tela')==='tarefas';
+  if(doAviso) history.replaceState(null,'',location.pathname);
+  go(doAviso?'tarefas':VIEW_META[volta]?volta:'inicio');
   avisosIniciar();
   $('#loading').classList.add('hidden');
 }
@@ -1356,11 +1359,13 @@ const TAREFA_PRIOR = { baixa:'Baixa', media:'Média', alta:'Alta' };
 function encIds(t){ const a=Array.isArray(t.encarregados)?t.encarregados.map(String):[]; if(t.encarregado_id && !a.includes(String(t.encarregado_id))) a.push(String(t.encarregado_id)); return a; }
 async function renderTarefas(c){
   loadingCard(c);
-  const [{data:rows},{data:profs},{data:results}] = await Promise.all([
+  const [{data:rows},{data:profs},{data:results},{data:anexos}] = await Promise.all([
     sb.from('tarefas').select('*').order('prazo',{ascending:true,nullsFirst:false}),
     sb.from('profiles').select('id,nome,departamento').order('nome'),
-    sb.from('resultados_reuniao').select('id,titulo,data,participantes,resumo,decisoes,proximos_passos')
+    sb.from('resultados_reuniao').select('id,titulo,data,participantes,resumo,decisoes,proximos_passos'),
+    sb.from('tarefa_anexos').select('*').order('criado_em')
   ]);
+  const anexosDe = id => (anexos||[]).filter(a=>a.tarefa_id===id);
   const nomeDe = id => (profs||[]).find(p=>p.id===id)?.nome || '';
   const reuniaoDe = id => (results||[]).find(r=>r.id===id) || null;
   const verAta = id => {
@@ -1409,15 +1414,19 @@ async function renderTarefas(c){
   const prioChip = p => `<span class="chip" ${p==='alta'?'style="background:#fdece9;color:var(--danger)"':(p==='media'?'style="background:#fff3d6;color:#a9791b"':'style="background:#eef2f7;color:#5a6b82"')}>${TAREFA_PRIOR[p]}</span>`;
   const card = (t, hideMeet) => {
     const ids = encIds(t);
-    const owner = t.created_by===state.profile.id || ids.includes(String(state.profile.id)) || isGer();
+    // Da conversa, o departamento inteiro pode tocar; excluir é de quem criou ou da gerência.
+    const atd = t.origem==='atendimento';
+    const owner = t.created_by===state.profile.id || ids.includes(String(state.profile.id)) || isGer() || (atd && t.departamento===state.profile.departamento);
+    const exclui = atd ? (t.created_by===state.profile.id || isGer()) : owner;
     const encNomes = ids.map(nomeDe).filter(Boolean).join(', ');
     return `<div class="item" ${atrasada(t)?'style="border-left:3px solid var(--danger);background:#fff6f4"':(t.status==='concluida'?'style="opacity:.72"':'')}>
       <div class="it-top"><div>
         <div class="it-title">${t.status==='concluida'?'✅ ':''}${esc(t.titulo)}</div>
-        <div class="it-meta">${depChip(t.departamento)}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:'<span class="chip">sem encarregado</span>'}${hideMeet?'':meetChip(t)}</div>
-      </div>${owner?`<div class="row-actions"><button class="icon-btn" data-tedit="${t.id}">✎</button><button class="icon-btn" data-tdel="${t.id}">🗑</button></div>`:''}</div>
+        <div class="it-meta">${depChip(t.departamento)}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:'<span class="chip">sem encarregado</span>'}${hideMeet?'':meetChip(t)}${atd?`<span class="chip">💬 ${esc(t.cliente_nome||'cliente')}</span>`:''}</div>
+      </div>${owner?`<div class="row-actions"><button class="icon-btn" data-tedit="${t.id}">✎</button>${exclui?`<button class="icon-btn" data-tdel="${t.id}">🗑</button>`:''}</div>`:''}</div>
       ${t.descricao?`<div class="it-body">${esc(t.descricao)}</div>`:''}
       ${t.andamento?`<div class="it-body" style="background:#f6f8fb;border-radius:6px;padding:6px 8px"><b>Andamento:</b> ${esc(t.andamento)}</div>`:''}
+      ${atd?tarefaAnexosHtml(t, anexosDe(t.id), nomeDe, owner):''}
       ${owner?`<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
         ${t.status!=='a_fazer'?`<button class="btn btn-ghost btn-sm" data-tst="${t.id}|a_fazer">↩ A fazer</button>`:''}
         ${t.status!=='em_andamento'?`<button class="btn btn-ghost btn-sm" data-tst="${t.id}|em_andamento">▶ Em andamento</button>`:''}
@@ -1429,7 +1438,11 @@ async function renderTarefas(c){
   const wire=()=>{
     const box=$('#tBody');
     box.querySelectorAll('[data-tedit]').forEach(b=>b.onclick=()=>tarefaModal(rows.find(z=>z.id===b.dataset.tedit), profs));
-    box.querySelectorAll('[data-tdel]').forEach(b=>b.onclick=()=>delRow('tarefas',b.dataset.tdel,'Tarefa excluída'));
+    box.querySelectorAll('[data-tdel]').forEach(b=>b.onclick=()=>delRow('tarefas',b.dataset.tdel,'Tarefa excluída',null,async()=>{
+      const arqs=anexosDe(b.dataset.tdel).map(a=>a.caminho);
+      if(arqs.length) await sb.storage.from('tarefas-anexos').remove(arqs);
+    }));
+    tarefaAnexosLigar(box, rows, anexos||[]);
     box.querySelectorAll('[data-tst]').forEach(b=>b.onclick=()=>{ const [id,st]=b.dataset.tst.split('|'); mudarStatusTarefa(id,st); });
     box.querySelectorAll('[data-tand]').forEach(b=>b.onclick=()=>andamentoModal(rows.find(z=>z.id===b.dataset.tand)));
     box.querySelectorAll('[data-tmeet]').forEach(b=>b.onclick=(e)=>{ e.stopPropagation(); verAta(b.dataset.tmeet); });
@@ -1449,12 +1462,13 @@ async function renderTarefas(c){
       }).join('')}</div>`;
     } else if(modo==='reuniao'){
       const groups={};
-      list.forEach(t=>{ const k=(t.resultado_id&&reuniaoDe(t.resultado_id))?t.resultado_id:'__manual'; (groups[k]=groups[k]||[]).push(t); });
-      const keys=Object.keys(groups).sort((a,b)=>{ if(a==='__manual')return 1; if(b==='__manual')return -1; return String(reuniaoDe(b)?.data||'').localeCompare(String(reuniaoDe(a)?.data||'')); });
+      list.forEach(t=>{ const k=(t.resultado_id&&reuniaoDe(t.resultado_id))?t.resultado_id:(t.origem==='atendimento'?'__atd':'__manual'); (groups[k]=groups[k]||[]).push(t); });
+      const keys=Object.keys(groups).sort((a,b)=>{ const fim=['__atd','__manual']; if(fim.includes(a)||fim.includes(b)) return fim.indexOf(a)-fim.indexOf(b); return String(reuniaoDe(b)?.data||'').localeCompare(String(reuniaoDe(a)?.data||'')); });
       const grpHead=(inner,n,attr)=>`<div ${attr||''} style="display:flex;align-items:center;gap:8px;margin:16px 0 8px;padding:9px 11px;border-radius:10px;background:var(--navy);color:#fff;font-weight:800;font-size:13px${attr?';cursor:pointer':''}">${inner}<span style="margin-left:auto;background:rgba(255,255,255,.18);font-size:11px;padding:2px 9px;border-radius:999px">${n} ${n===1?'tarefa':'tarefas'}</span></div>`;
       box.innerHTML=keys.map(k=>{
         const items=groups[k];
         const body=`<div style="border-left:2px solid var(--gold);margin-left:6px;padding-left:10px">${items.map(t=>card(t,true)).join('')}</div>`;
+        if(k==='__atd') return grpHead('💬 Pedidos de clientes', items.length, '')+body;
         if(k==='__manual') return grpHead('✍ Criadas manualmente', items.length, '')+body;
         const r=reuniaoDe(k);
         return grpHead('🎙 '+esc(r.titulo)+' · '+fmtDate(r.data), items.length, `data-gmeet="${k}"`)+body;
@@ -1520,6 +1534,196 @@ function tarefaModal(t=null, profs=[]){
     else { notificarTarefaNova(newId, encs, true); } // nova tarefa: avisa encarregados + gerência
     render();
   };
+}
+/* ------------------------------------------------- TAREFA QUE NASCE DA CONVERSA
+   O cliente pede um documento que não sai na hora. A equipe gera a tarefa na
+   própria conversa, com data de entrega; quando o documento fica pronto, anexa
+   na tarefa e envia dali. Quem vê é decidido no banco: responsável, quem criou,
+   o departamento e a gerência. O lembrete é o mesmo das outras tarefas
+   (função lembrete-reuniao, todo dia às 8h). */
+function hojeISO(){ return toInputDT(new Date()).slice(0,10); }
+async function atdGerarTarefa(c){
+  const [{data:profs},{data:ult}] = await Promise.all([
+    sb.from('profiles').select('id,nome,departamento').eq('ativo',true).order('nome'),
+    sb.from('mensagens').select('corpo').eq('conversa_id',c.id).eq('direcao','entrada').eq('tipo','text')
+      .order('criado_em',{ascending:false}).limit(1).maybeSingle(),
+  ]);
+  const pedido=((ult&&ult.corpo)||'').trim().slice(0,400);
+  openModal(`<div class="modal-h"><h3>📌 Gerar tarefa</h3></div>
+   <div class="modal-b"><div class="card-sub" style="margin-bottom:12px">Cliente: <b>${esc(atdNomeContato(c))}</b></div><div class="form-grid">
+     <div class="fg"><label>O que precisa ser entregue *</label><input id="ta_tit" maxlength="160" placeholder="Ex.: Enviar o balancete de novembro"></div>
+     <div class="fg"><label>Detalhes</label><textarea id="ta_desc">${pedido?esc('Mensagem do cliente: '+pedido):''}</textarea></div>
+     <div class="form-grid two">
+       <div class="fg"><label>Data de entrega *</label><input type="date" id="ta_prazo" min="${hojeISO()}"></div>
+       <div class="fg"><label>Prioridade</label><select id="ta_prio">${Object.entries(TAREFA_PRIOR).map(([k,v])=>`<option value="${k}" ${k==='media'?'selected':''}>${v}</option>`).join('')}</select></div>
+     </div>
+     <div class="fg"><label>Responsável</label><select id="ta_resp">${(profs||[]).map(p=>`<option value="${p.id}" ${p.id===state.profile.id?'selected':''}>${esc(p.nome)} · ${esc(DEPTS[p.departamento]||p.departamento)}</option>`).join('')}</select></div>
+     <div class="card-sub" id="ta_quem"></div>
+   </div></div>
+   <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-primary btn-sm" id="ta_save">Gerar tarefa</button></div>`);
+  const resp=()=>(profs||[]).find(p=>p.id===$('#ta_resp').value);
+  const quem=()=>{ const p=resp(); $('#ta_quem').textContent = p ? `Aparece para ${p.nome}, para o departamento ${DEPTS[p.departamento]||p.departamento} e para a gerência.` : ''; };
+  $('#ta_resp').onchange=quem; quem();
+  $('#ta_tit').focus();
+  $('#ta_save').onclick=async ()=>{
+    const p=resp(), titulo=$('#ta_tit').value.trim(), prazo=$('#ta_prazo').value;
+    if(!titulo) return toast('Diga o que precisa ser entregue.','err');
+    if(!prazo) return toast('Escolha a data de entrega.','err');
+    if(prazo<hojeISO()) return toast('A data de entrega já passou.','err');
+    if(!p) return toast('Escolha o responsável.','err');
+    const bt=$('#ta_save'); bt.disabled=true;
+    const {data,error}=await sb.from('tarefas').insert({ titulo, descricao:$('#ta_desc').value.trim(), prazo,
+      prioridade:$('#ta_prio').value, encarregados:[p.id], departamento:p.departamento, origem:'atendimento',
+      contato_id:c.contato.id, conversa_id:c.id, cliente_nome:atdNomeContato(c) }).select('id').single();
+    if(error){ bt.disabled=false; return toast('Não consegui gerar: '+error.message,'err'); }
+    // Fica na conversa, só para a equipe: evita gerar a mesma tarefa duas vezes.
+    await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
+      corpo:`📌 ${state.profile.nome} gerou a tarefa "${titulo}" para ${p.nome}, com entrega em ${fmtDate(prazo)}.`,
+      status:'sistema',automatica:true});
+    closeModal(); toast('Tarefa gerada','ok');
+    if(p.id!==state.profile.id) notificarTarefaNova(data.id,[p.id],false);
+    atdAtualizar();
+  };
+}
+
+function tarefaAnexosHtml(t, anexos, nomeDe, pode){
+  const falta=anexos.some(a=>!a.enviado_em);
+  return `<div style="margin-top:8px;display:flex;flex-direction:column;gap:5px">
+    ${anexos.map(a=>`<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px">
+      <button class="btn btn-ghost btn-sm" data-taabrir="${a.id}">📎 ${esc(a.nome)}</button>
+      ${a.enviado_em?`<span class="chip" style="background:#e6f4ea;color:#23703a">✓ Enviado ${fmtDateTime(a.enviado_em)}${a.enviado_por?' por '+esc(nomeDe(a.enviado_por)):''}</span>`
+        :`<span class="chip">ainda não enviado</span>${pode?`<button class="icon-btn" data-tatirar="${a.id}" title="Tirar o arquivo">✕</button>`:''}`}
+    </div>`).join('')}
+    ${pode?`<div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn btn-ghost btn-sm" data-taanexar="${t.id}">📎 Anexar documento</button>
+      ${falta?`<button class="btn btn-gold btn-sm" data-taenviar="${t.id}">📤 Enviar ao cliente</button>`:''}
+      <button class="btn btn-ghost btn-sm" data-taconversa="${t.id}">💬 Abrir conversa</button>
+    </div>`:''}</div>`;
+}
+function tarefaAnexosLigar(box, rows, anexos){
+  const tarefa=id=>rows.find(t=>t.id===id), anexo=id=>anexos.find(a=>a.id===id);
+  const cada=(nome,fn)=>box.querySelectorAll(`[data-${nome}]`).forEach(b=>b.onclick=()=>fn(b.dataset[nome],b));
+  cada('taanexar',(id,b)=>{
+    const inp=el('input'); inp.type='file'; inp.multiple=true;
+    inp.accept='image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.xml';
+    inp.onchange=async()=>{ b.disabled=true; b.textContent='Anexando…'; await tarefaAnexar(id,[...inp.files]); render(); };
+    inp.click();
+  });
+  cada('taabrir',async id=>{
+    // A aba abre já no clique: depois da espera, o celular bloquearia.
+    const aba=window.open('','_blank');
+    const {data,error}=await sb.storage.from('tarefas-anexos').createSignedUrl(anexo(id).caminho,300);
+    if(error){ if(aba) aba.close(); return toast('Não abriu: '+error.message,'err'); }
+    if(aba) aba.location=data.signedUrl; else location.href=data.signedUrl;
+  });
+  cada('tatirar',id=>{ const a=anexo(id); delRow('tarefa_anexos',id,'Arquivo retirado',async()=>{ await sb.storage.from('tarefas-anexos').remove([a.caminho]); render(); }); });
+  cada('taenviar',id=>tarefaEnviarModal(tarefa(id), anexos.filter(a=>a.tarefa_id===id && !a.enviado_em)));
+  cada('taconversa',id=>tarefaAbrirConversa(tarefa(id)));
+}
+async function tarefaAnexar(tarefaId, arqs){
+  for(const f of arqs){
+    if(f.size>10*1024*1024){ toast(`${f.name} tem ${(f.size/1048576).toFixed(1)} MB e o limite é 10 MB`,'err'); continue; }
+    const caminho=`${tarefaId}/${Date.now()}-${f.name.normalize('NFD').replace(/[^A-Za-z0-9._-]/g,'').slice(-80)||'arquivo'}`;
+    const {error}=await sb.storage.from('tarefas-anexos').upload(caminho,f,{contentType:f.type||'application/octet-stream'});
+    if(error){ toast(`Não anexei ${f.name}: ${error.message}`,'err'); continue; }
+    const {error:e2}=await sb.from('tarefa_anexos').insert({tarefa_id:tarefaId,nome:f.name.slice(-120),mime:f.type||'',caminho});
+    if(e2){ await sb.storage.from('tarefas-anexos').remove([caminho]); toast(`Não anexei ${f.name}: ${e2.message}`,'err'); }
+    else toast('Documento anexado','ok');
+  }
+}
+// Contato repetido pode ter sido unido a outro depois da tarefa: a conversa
+// acompanha a união, então é ela que diz qual é o contato de hoje.
+async function tarefaContato(t){
+  const {data}=await sb.from('conversas').select('contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)').eq('id',t.conversa_id).maybeSingle();
+  if(data && data.contato) return data.contato;
+  const {data:k}=await sb.from('contatos').select('id,nome,nome_perfil,wa_id,eh_grupo').eq('id',t.contato_id).maybeSingle();
+  return k || {id:t.contato_id};
+}
+async function tarefaAbrirConversa(t){
+  const k=await tarefaContato(t);
+  const {data}=await sb.from('conversas').select('id').eq('contato_id',k.id).order('ultima_mensagem_em',{ascending:false}).limit(1).maybeSingle();
+  if(!data) return toast('Esta conversa está em outro setor.','err');
+  abrirConversa(data.id);
+}
+async function tarefaEnviarModal(t, anexos){
+  const k=await tarefaContato(t);
+  const numero=k.wa_id&&!k.eh_grupo?atdTelefone(k.wa_id):'';
+  openModal(`<div class="modal-h"><h3>📤 Enviar ao cliente</h3></div>
+   <div class="modal-b"><div class="card-sub" style="margin-bottom:12px">Vai pelo WhatsApp da Record para <b>${esc(k.nome||k.nome_perfil||t.cliente_nome||'cliente')}</b>${numero?' · '+esc(numero):''}.
+     ${k.eh_grupo?'<br>⚠️ É um grupo: todos os participantes recebem.':''}</div><div class="form-grid">
+     <div class="fg"><label>Arquivos</label><div style="border:1px solid var(--line);border-radius:8px;background:#fff">${anexos.map(a=>`<label style="display:flex;align-items:center;gap:8px;padding:8px;margin:0;font-weight:400;cursor:pointer"><input type="checkbox" class="te_arq" value="${a.id}" checked style="width:auto"><span>${esc(a.nome)}</span></label>`).join('')}</div></div>
+     <div class="fg"><label>Mensagem</label><textarea id="te_txt" maxlength="1000">Olá! Segue o documento que você pediu.</textarea></div>
+     <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer"><input type="checkbox" id="te_fim" checked>Concluir a tarefa depois de enviar</label>
+   </div></div>
+   <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-gold btn-sm" id="te_env">Enviar pelo WhatsApp</button></div>`);
+  $('#te_env').onclick=async ()=>{
+    const ids=[...document.querySelectorAll('.te_arq')].filter(x=>x.checked).map(x=>x.value);
+    if(!ids.length) return toast('Escolha ao menos um arquivo.','err');
+    if(state.enviandoTarefa) return toast('Já há um envio em andamento.','err');
+    const texto=$('#te_txt').value.trim(), fim=$('#te_fim').checked, bt=$('#te_env');
+    state.enviandoTarefa=true; bt.disabled=true; bt.textContent='Enviando…';
+    const volta=()=>{ closeModal(); if(state.view==='tarefas') render(); };
+    try{
+      const obs=await tarefaEnviar(k.id, anexos.filter(a=>ids.includes(a.id)), texto);
+      if(fim && !obs) await sb.from('tarefas').update({status:'concluida',concluida_em:new Date().toISOString()}).eq('id',t.id);
+      toast(obs?'Modo observação: registrado, NÃO enviado ao cliente':'Enviado ao cliente ✔','ok');
+      if(bt.isConnected || !$('#modalBg')) volta();
+    }catch(err){
+      // Falha de envio fica na tela até a pessoa ler; um aviso que some não serve.
+      if(!bt.isConnected) return toast(err.message,'err');
+      $('#modalBg .modal-b').innerHTML=`<div class="it-body" style="background:#fdece9;color:var(--danger);border-radius:10px;padding:12px">⚠️ ${esc(err.message)}</div>`;
+      $('#modalBg .modal-f').innerHTML='<button class="btn btn-primary btn-sm" id="te_ok">Entendi</button>';
+      $('#te_ok').onclick=volta;
+    }finally{ state.enviandoTarefa=false; }
+  };
+}
+async function tarefaEnviar(contatoId, anexos, texto){
+  // Lê os arquivos antes: se um deles falhar, nada abre e nada sai.
+  const prontos=[];
+  for(const a of anexos){
+    const {data,error}=await sb.storage.from('tarefas-anexos').download(a.caminho);
+    if(error) throw new Error(`Não consegui ler ${a.nome}. Nada foi enviado.`);
+    const dados=await new Promise((ok,err)=>{ const r=new FileReader(); r.onload=()=>ok(r.result); r.onerror=()=>err(new Error(`Não consegui ler ${a.nome}. Nada foi enviado.`)); r.readAsDataURL(data); });
+    prontos.push({a,dados});
+  }
+  // A conversa costuma já ter encerrado: usa a aberta ou começa um atendimento.
+  const {data:cid,error}=await sb.rpc('iniciar_conversa',{_contato_id:contatoId});
+  if(error) throw new Error('Nada foi enviado: '+error.message);
+  const {data:cv,error:eCv}=await sb.from('conversas').select('id,atendente_id').eq('id',cid).maybeSingle();
+  if(eCv||!cv) throw new Error('Nada foi enviado: não consegui abrir a conversa.');
+  if(cv.atendente_id && cv.atendente_id!==state.profile.id){
+    const {data:q}=await sb.from('profiles').select('nome').eq('id',cv.atendente_id).maybeSingle();
+    throw new Error(`Nada foi enviado: ${(q&&q.nome)||'outra pessoa'} está atendendo este cliente agora. Peça para essa pessoa enviar por esta tarefa ou transferir a conversa.`);
+  }
+  if(!cv.atendente_id){
+    const {data:peguei,error:eAs}=await sb.from('conversas')
+      .update({atendente_id:state.profile.id,assumida_em:new Date().toISOString(),status:'em_atendimento'})
+      .eq('id',cid).is('atendente_id',null).select('id');
+    if(eAs || !(peguei||[]).length) throw new Error('Nada foi enviado: outra pessoa acabou de assumir esta conversa.');
+    await sb.from('mensagens').insert({conversa_id:cid,direcao:'sistema',tipo:'text',
+      corpo:`${state.profile.nome} assumiu a conversa.`,status:'sistema',automatica:true});
+  }
+  let obs=false, n=0;
+  for(const {a,dados} of prontos){
+    const {data:{session}}=await sb.auth.getSession();
+    let resp={}, ok=false;
+    try{
+      const r=await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar-anexo',{method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+        body:JSON.stringify({conversa_id:cid,nome:a.nome,mime:a.mime,dados,legenda:n?'':texto})});
+      ok=r.ok; resp=await r.json().catch(()=>({}));
+    }catch(e){
+      // Sem resposta não dá para saber se saiu: melhor conferir do que repetir.
+      throw new Error(`A conexão caiu ao enviar ${a.nome}. Confira na conversa se chegou antes de tentar de novo.`);
+    }
+    // Saiu para o cliente mesmo que o registro tenha falhado: conta como enviado.
+    if(!ok && !/^enviado, mas/.test(resp.erro||'')) throw new Error(`${a.nome} NÃO foi enviado: ${resp.erro||'erro no servidor'}${n?`. Os ${n} anteriores foram.`:''}`);
+    n++;
+    if(resp.observacao){ obs=true; continue; }
+    const {error:eM}=await sb.from('tarefa_anexos').update({enviado_em:new Date().toISOString(),enviado_por:state.profile.id}).eq('id',a.id);
+    if(eM) throw new Error(`${a.nome} foi enviado, mas não consegui marcar na tarefa. Não envie de novo.`);
+  }
+  return obs;
 }
 async function notificarTarefaNova(tarefaId, ids, incluirGerencia){
   if(!tarefaId) return;
@@ -2299,6 +2503,8 @@ async function atdAbrir(id){
   if(!encerrada && (souEu||isGer())) acoes.push('<button class="btn btn-ghost btn-sm" data-a="transferir">Transferir</button>');
   if(!encerrada && (souEu||isGer())) acoes.push('<button class="btn btn-ghost btn-sm" data-a="encerrar">Encerrar</button>');
 
+  if(atendo) acoes.push('<button class="btn btn-ghost btn-sm" data-a="tarefa">📌 Gerar tarefa</button>');
+
   const cabHtml=`<div class="it-top" style="align-items:center;gap:10px">
       <button class="btn btn-ghost btn-sm" data-a="voltar">← Conversas</button>
       <div style="flex:1"><div class="it-title">${esc(atdNomeContato(c))}</div>
@@ -2453,6 +2659,7 @@ async function atdAcao(acao,c){
   }
 
   if(acao==='iniciar') return atdIniciar(c.contato.id);
+  if(acao==='tarefa') return atdGerarTarefa(c);
 
   if(acao==='assumir'){
     if(!atdPodeAtender(c)) return toast('Este grupo é de outro setor: você pode ler, mas quem atende é o setor '+atdNomeSetor(c.setor_id),'err');
@@ -3958,8 +4165,9 @@ async function saveRow(table,existing,rec,okMsg){
   closeModal();toast(okMsg,'ok');render();
   return true;
 }
-async function delRow(table,id,okMsg,cb){
+async function delRow(table,id,okMsg,cb,antes){
   if(!confirm('Confirmar exclusão?'))return;
+  if(antes) await antes();
   const {error}=await sb.from(table).delete().eq('id',id);
   if(error)return toast(error.message,'err');
   toast(okMsg,'ok'); cb?cb():render();
@@ -3980,7 +4188,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v68';
+const APP_VERSAO='record-conecta-v69';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
@@ -4224,6 +4432,8 @@ AVISOS.abrir=new URLSearchParams(location.search).get('conversa');
 if(AVISOS.abrir) history.replaceState(null,'',location.pathname);
 if('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message',e=>{
   if(e.data && e.data.tipo==='abrir-conversa') abrirConversa(e.data.conversa);
+  // Clique no lembrete: não troca de tela se houver algo pela metade.
+  if(e.data && e.data.tipo==='abrir-tarefas' && state.profile && state.view!=='tarefas' && !preenchendo() && !ATD.gravando) go('tarefas');
 });
 function avisosIniciar(){
   avisosAtualizar().then(()=>{ if(AVISOS.abrir){ const id=AVISOS.abrir; AVISOS.abrir=null; abrirConversa(id); } });
