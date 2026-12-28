@@ -2638,7 +2638,7 @@ async function atdAbrir(id){
         anexo = `<div class="atd-anexo" data-midia="${m.id}" data-tipo="${img?'img':(som?'som':'doc')}">
             <button class="btn btn-ghost btn-sm">${img?'🖼 Ver imagem':(som?'🔊 Ouvir':'📎 Abrir '+esc(m.midia_nome||'arquivo'))}</button>
           </div>`;
-      } else if(m.midia_nome || (m.tipo!=='text' && m.tipo)){
+      } else if(m.midia_nome || (m.tipo!=='text' && m.tipo && m.tipo!=='call')){
         anexo = `<div class="it-meta">📎 ${esc(m.midia_nome||m.tipo)} <span style="opacity:.7">(não guardado)</span></div>`;
       }
       const extras=[]; if(m.editada_em) extras.push('editada');
@@ -4369,7 +4369,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v76';
+const APP_VERSAO='record-conecta-v77';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
