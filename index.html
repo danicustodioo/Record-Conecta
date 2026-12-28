@@ -1388,7 +1388,7 @@ async function renderTarefas(c){
   const hoje = new Date(); hoje.setHours(0,0,0,0);
   let modo = state.tarefaView || 'lista';
   c.innerHTML = `
-    <div class="section-head"><h3>Tarefas · Plano de ação</h3><button class="btn btn-gold btn-sm" id="addT">+ Nova tarefa</button></div>
+    <div class="section-head"><h3>Tarefas · Plano de ação</h3><div style="display:flex;gap:7px;flex-wrap:wrap;justify-content:flex-end"><button class="btn btn-ghost btn-sm" id="addTDep">📨 Para outro departamento</button><button class="btn btn-gold btn-sm" id="addT">+ Nova tarefa</button></div></div>
     <div class="filters">
       <select id="tDep"><option value="">Todos os setores</option>${Object.entries(DEPTS_TODOS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
       <select id="tEnc"><option value="">Todos encarregados</option><option value="__me">Minhas tarefas</option>${(profs||[]).map(p=>`<option value="${p.id}">${esc(p.nome)}</option>`).join('')}</select>
@@ -1400,6 +1400,7 @@ async function renderTarefas(c){
       </div>
     </div>
     <div id="tBody"></div>`;
+  $('#addTDep').onclick=()=>atdGerarTarefa(null);
   $('#addT').onclick=()=>tarefaModal(null, profs);
   const paintView=()=>{ const map={lista:'#tvLista',kanban:'#tvKanban',reuniao:'#tvReuniao'}; Object.entries(map).forEach(([m,sel])=>{ const b=$(sel); if(b){ b.classList.toggle('btn-gold',modo===m); b.classList.toggle('btn-ghost',modo!==m); } }); };
   const atrasada = t => t.status!=='concluida' && t.prazo && new Date(t.prazo+'T00:00:00')<hoje;
@@ -1417,14 +1418,15 @@ async function renderTarefas(c){
     const ids = encIds(t);
     // Da conversa, o departamento inteiro pode tocar; excluir é de quem criou ou da gerência.
     const atd = t.origem==='atendimento';
-    const owner = t.created_by===state.profile.id || ids.includes(String(state.profile.id)) || isGer() || (atd && t.departamento===state.profile.departamento);
-    const exclui = atd ? (t.created_by===state.profile.id || isGer()) : owner;
+    const recebida = !!t.de_departamento; // veio de outro departamento: só quem recebeu mexe
+    const owner = recebida ? t.departamento===state.profile.departamento : t.created_by===state.profile.id || ids.includes(String(state.profile.id)) || isGer() || (atd && t.departamento===state.profile.departamento);
+    const exclui = recebida ? isGer() : atd ? (t.created_by===state.profile.id || isGer()) : owner;
     const encNomes = ids.map(nomeDe).filter(Boolean).join(', ');
     return `<div class="item" ${atrasada(t)?'style="border-left:3px solid var(--danger);background:#fff6f4"':(t.status==='concluida'?'style="opacity:.72"':'')}>
       <div class="it-top"><div>
         <div class="it-title">${t.status==='concluida'?'✅ ':''}${esc(t.titulo)}</div>
-        <div class="it-meta">${depChip(t.departamento)}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:'<span class="chip">sem encarregado</span>'}${hideMeet?'':meetChip(t)}${atd?`<span class="chip">💬 ${esc(t.cliente_nome||'cliente')}</span>`:''}</div>
-      </div>${owner?`<div class="row-actions"><button class="icon-btn" data-tedit="${t.id}">✎</button>${exclui?`<button class="icon-btn" data-tdel="${t.id}">🗑</button>`:''}</div>`:''}</div>
+        <div class="it-meta">${recebida?`<span class="chip">📨 ${esc(DEPTS[t.de_departamento]||t.de_departamento)}${nomeDe(t.created_by)?' · '+esc(nomeDe(t.created_by)):''} →</span>`:''}${depChip(t.departamento)}${recebida&&!owner?`<span class="chip">${{a_fazer:'A fazer',em_andamento:'Em andamento',concluida:'Concluída'}[t.status]}</span>`:''}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:(recebida?'':'<span class="chip">sem encarregado</span>')}${hideMeet?'':meetChip(t)}${atd?`<span class="chip">💬 ${esc(t.cliente_nome||'cliente')}</span>`:''}</div>
+      </div>${owner||exclui?`<div class="row-actions">${owner?`<button class="icon-btn" data-tedit="${t.id}">✎</button>`:''}${exclui?`<button class="icon-btn" data-tdel="${t.id}">🗑</button>`:''}</div>`:''}</div>
       ${t.descricao?`<div class="it-body">${esc(t.descricao)}</div>`:''}
       ${t.andamento?`<div class="it-body" style="background:#f6f8fb;border-radius:6px;padding:6px 8px"><b>Andamento:</b> ${esc(t.andamento)}</div>`:''}
       ${atd?tarefaAnexosHtml(t, anexosDe(t.id), nomeDe, owner):''}
@@ -1505,6 +1507,9 @@ function andamentoModal(t){
 }
 function tarefaModal(t=null, profs=[]){
   const selIds = t ? encIds(t) : [];
+  // Recebida de outro departamento fica nele: não passa adiante.
+  const recebida = !!(t && t.de_departamento);
+  if(recebida) profs=(profs||[]).filter(p=>p.departamento===t.departamento);
   const checks=(profs||[]).map(p=>`<label style="display:flex;align-items:center;gap:8px;padding:6px 8px;border-bottom:1px solid var(--line);cursor:pointer"><input type="checkbox" class="t_enc_cb" value="${p.id}" ${selIds.includes(String(p.id))?'checked':''}><span>${esc(p.nome)}${p.departamento?' · '+(DEPTS[p.departamento]||p.departamento):''}</span></label>`).join('');
   openModal(`<div class="modal-h"><h3>${t?'Editar':'Nova'} tarefa</h3></div>
    <div class="modal-b"><div class="form-grid">
@@ -1513,7 +1518,7 @@ function tarefaModal(t=null, profs=[]){
      <div class="fg"><label>Encarregados <span style="color:#888;font-weight:400">(pode marcar mais de um)</span></label>
        <div style="max-height:160px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff">${checks||'<div class="card-sub" style="padding:8px">Nenhum colaborador cadastrado</div>'}</div></div>
      <div class="form-grid two">
-       <div class="fg"><label>Setor</label><select id="t_dep">${Object.entries(DEPTS_TODOS).map(([k,v])=>`<option value="${k}" ${(t?.departamento||state.profile.departamento||'todos')===k?'selected':''}>${v}</option>`).join('')}</select></div>
+       <div class="fg"><label>Setor</label><select id="t_dep" ${recebida?'disabled':''}>${Object.entries(DEPTS_TODOS).map(([k,v])=>`<option value="${k}" ${(t?.departamento||state.profile.departamento||'todos')===k?'selected':''}>${v}</option>`).join('')}</select></div>
        <div class="fg"><label>Prioridade</label><select id="t_prio">${Object.entries(TAREFA_PRIOR).map(([k,v])=>`<option value="${k}" ${(t?.prioridade||'media')===k?'selected':''}>${v}</option>`).join('')}</select></div>
      </div>
      <div class="fg"><label>Prazo</label><input type="date" id="t_prazo" value="${t?.prazo||''}"></div>
@@ -1544,53 +1549,76 @@ function tarefaModal(t=null, profs=[]){
    (função lembrete-reuniao, todo dia às 8h). */
 const DEP_DO_SETOR={'Fiscal':'fiscal','Departamento Pessoal':'pessoal','Contábil':'contabil','Societário':'paralegal','Financeiro':'gerencia'};
 function hojeISO(){ return toInputDT(new Date()).slice(0,10); }
+/* Tarefa para outro departamento (pedido da Dani, 28/12/2026): quem recebe é o
+   dono. Só ele conclui e muda a data; quem enviou acompanha sem mexer. O banco
+   é quem garante (de_departamento). Sem conversa (c nulo), vem da aba Tarefas. */
 async function atdGerarTarefa(c){
   const [{data:profs},{data:ult}] = await Promise.all([
     sb.from('profiles').select('id,nome,departamento').eq('ativo',true).order('nome'),
-    sb.from('mensagens').select('corpo').eq('conversa_id',c.id).eq('direcao','entrada').eq('tipo','text')
-      .order('criado_em',{ascending:false}).limit(1).maybeSingle(),
+    c ? sb.from('mensagens').select('corpo').eq('conversa_id',c.id).eq('direcao','entrada').eq('tipo','text')
+      .order('criado_em',{ascending:false}).limit(1).maybeSingle() : {data:null},
   ]);
   const pedido=((ult&&ult.corpo)||'').trim().slice(0,400);
-  openModal(`<div class="modal-h"><h3>📌 Gerar tarefa</h3></div>
-   <div class="modal-b"><div class="card-sub" style="margin-bottom:12px">Cliente: <b>${esc(atdNomeContato(c))}</b></div><div class="form-grid">
+  // Começa no departamento da conversa: a gestora que gera a tarefa no grupo do
+  // Contábil quer que o Contábil veja. Quem envia é sempre o próprio
+  // departamento; a gerência envia em nome do setor da conversa.
+  const meu=state.profile.departamento, daConversa=(c&&DEP_DO_SETOR[atdNomeSetor(c.setor_id)])||meu;
+  const origemDep=isGer()?daConversa:meu;
+  const deps=Object.entries(DEPTS).filter(([k])=>c||k!==origemDep);
+  openModal(`<div class="modal-h"><h3>${c?'📌 Gerar tarefa':'📨 Tarefa para outro departamento'}</h3></div>
+   <div class="modal-b">${c?`<div class="card-sub" style="margin-bottom:12px">Cliente: <b>${esc(atdNomeContato(c))}</b></div>`:''}<div class="form-grid">
      <div class="fg"><label>O que precisa ser entregue *</label><input id="ta_tit" maxlength="160" placeholder="Ex.: Enviar o balancete de novembro"></div>
      <div class="fg"><label>Detalhes</label><textarea id="ta_desc">${pedido?esc('Mensagem do cliente: '+pedido):''}</textarea></div>
+     <div class="form-grid two">
+       <div class="fg"><label>Departamento responsável *</label><select id="ta_dep">${c?'':'<option value="">Escolha…</option>'}${deps.map(([k,v])=>`<option value="${k}" ${c&&k===daConversa?'selected':''}>${v}</option>`).join('')}</select></div>
+       <div class="fg"><label>Pessoa responsável</label><select id="ta_resp"></select></div>
+     </div>
      <div class="form-grid two">
        <div class="fg"><label>Data de entrega *</label><input type="date" id="ta_prazo" min="${hojeISO()}"></div>
        <div class="fg"><label>Prioridade</label><select id="ta_prio">${Object.entries(TAREFA_PRIOR).map(([k,v])=>`<option value="${k}" ${k==='media'?'selected':''}>${v}</option>`).join('')}</select></div>
      </div>
-     <div class="form-grid two">
-     <div class="fg"><label>Responsável</label><select id="ta_resp">${(profs||[]).map(p=>`<option value="${p.id}" ${p.id===state.profile.id?'selected':''}>${esc(p.nome)} · ${esc(DEPTS[p.departamento]||p.departamento)}</option>`).join('')}</select></div>
-     <div class="fg"><label>Departamento</label><select id="ta_dep">${Object.entries(DEPTS).map(([k,v])=>`<option value="${k}" ${k===(DEP_DO_SETOR[atdNomeSetor(c.setor_id)]||state.profile.departamento)?'selected':''}>${v}</option>`).join('')}</select></div>
-     </div>
      <div class="card-sub" id="ta_quem"></div>
    </div></div>
-   <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-primary btn-sm" id="ta_save">Gerar tarefa</button></div>`);
+   <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-primary btn-sm" id="ta_save">${c?'Gerar tarefa':'Enviar tarefa'}</button></div>`);
+  const dep=()=>$('#ta_dep').value, outro=()=>!!dep() && dep()!==origemDep;
   const resp=()=>(profs||[]).find(p=>p.id===$('#ta_resp').value);
-  const quem=()=>{ const p=resp(); $('#ta_quem').textContent = p ? `Aparece para ${p.nome}, para o departamento ${DEPTS[$('#ta_dep').value]} e para a gerência.` : ''; };
-  // Começa no departamento da conversa: a gestora que gera a tarefa no grupo do
-  // Contábil quer que o Contábil veja. Escolher alguém de outro setor leva junto.
-  $('#ta_resp').onchange=()=>{ const p=resp(); if(p && p.departamento!=='gerencia') $('#ta_dep').value=p.departamento; quem(); };
-  $('#ta_dep').onchange=quem; quem();
+  const quem=()=>{
+    const d=DEPTS[dep()], p=resp();
+    $('#ta_quem').textContent = !d ? ''
+      : outro() ? `Vai para o departamento ${d}. Só ele pode concluir ou mudar a data. Você e a gerência acompanham.`
+      : `Aparece para ${p?p.nome+', para ':''}o departamento ${d} e para a gerência.`;
+  };
+  // Só gente do departamento escolhido; quem gera para o próprio setor também
+  // aparece, porque a gerência gera tarefa para si na conversa de qualquer um.
+  const pessoas=()=>{
+    const lista=(profs||[]).filter(p=>p.departamento===dep() || (!outro() && dep() && p.id===state.profile.id));
+    $('#ta_resp').innerHTML='<option value="">O departamento todo</option>'
+      +lista.map(p=>`<option value="${p.id}" ${!outro()&&p.id===state.profile.id?'selected':''}>${esc(p.nome)}</option>`).join('');
+    quem();
+  };
+  $('#ta_dep').onchange=pessoas; $('#ta_resp').onchange=quem; pessoas();
   $('#ta_tit').focus();
   $('#ta_save').onclick=async ()=>{
-    const p=resp(), titulo=$('#ta_tit').value.trim(), prazo=$('#ta_prazo').value;
+    const p=resp(), titulo=$('#ta_tit').value.trim(), prazo=$('#ta_prazo').value, d=dep(), foi=outro();
     if(!titulo) return toast('Diga o que precisa ser entregue.','err');
+    if(!d) return toast('Escolha o departamento.','err');
     if(!prazo) return toast('Escolha a data de entrega.','err');
     if(prazo<hojeISO()) return toast('A data de entrega já passou.','err');
-    if(!p) return toast('Escolha o responsável.','err');
     const bt=$('#ta_save'); bt.disabled=true;
     const {data,error}=await sb.from('tarefas').insert({ titulo, descricao:$('#ta_desc').value.trim(), prazo,
-      prioridade:$('#ta_prio').value, encarregados:[p.id], departamento:$('#ta_dep').value, origem:'atendimento',
-      contato_id:c.contato.id, conversa_id:c.id, cliente_nome:atdNomeContato(c) }).select('id').single();
+      prioridade:$('#ta_prio').value, encarregados:p?[p.id]:[], departamento:d, de_departamento:foi?origemDep:null,
+      ...(c?{origem:'atendimento',contato_id:c.contato.id,conversa_id:c.id,cliente_nome:atdNomeContato(c)}:{}) }).select('id').single();
     if(error){ bt.disabled=false; return toast('Não consegui gerar: '+error.message,'err'); }
     // Fica na conversa, só para a equipe: evita gerar a mesma tarefa duas vezes.
-    await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
-      corpo:`📌 ${state.profile.nome} gerou a tarefa "${titulo}" para ${p.nome}, com entrega em ${fmtDate(prazo)}.`,
+    // A que vai para outro departamento não mostra o assunto: grupo toda a equipe lê.
+    if(c) await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
+      corpo: foi ? `📌 ${state.profile.nome} enviou uma tarefa para o departamento ${DEPTS[d]}, com entrega em ${fmtDate(prazo)}.`
+        : `📌 ${state.profile.nome} gerou a tarefa "${titulo}" para ${p?p.nome:'o departamento '+DEPTS[d]}, com entrega em ${fmtDate(prazo)}.`,
       status:'sistema',automatica:true});
-    closeModal(); toast('Tarefa gerada','ok');
-    if(p.id!==state.profile.id) notificarTarefaNova(data.id,[p.id],false);
-    atdAtualizar();
+    closeModal(); toast(foi?'Tarefa enviada para '+DEPTS[d]:'Tarefa gerada','ok');
+    const avisar=(p?[p]:(profs||[]).filter(x=>x.departamento===d)).map(x=>x.id).filter(x=>x!==state.profile.id);
+    if(avisar.length) notificarTarefaNova(data.id,avisar,false);
+    if(c) atdAtualizar(); else render();
   };
 }
 
@@ -4244,7 +4272,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v71';
+const APP_VERSAO='record-conecta-v72';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
