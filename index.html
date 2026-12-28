@@ -1920,11 +1920,12 @@ async function renderAtendimento(c){
   loadingCard(c);
   const uid = state.profile.id;
 
-  const [{error:erroEquipe}, {data:setores}, {data:membros}, {data:cfg}] = await Promise.all([
+  const [{error:erroEquipe}, {data:setores}, {data:membros}, {data:cfg}, {data:reconecta}] = await Promise.all([
     sb.rpc('garantir_equipe'),
     sb.from('setores').select('id,nome,padrao,ordem').eq('ativo',true).order('ordem'),
     sb.from('setor_membros').select('setor_id').eq('user_id',uid),
     sb.from('atendimento_config').select('modo_observacao').eq('id',1).maybeSingle(),
+    sb.rpc('pode_reconectar'),
   ]);
   if(erroEquipe){
     c.innerHTML = `<div class="card"><h3>💬 Atendimento</h3>${emptyBox('Seu acesso ao atendimento não está liberado: '+esc(erroEquipe.message),'🔒')}</div>`;
@@ -1932,6 +1933,7 @@ async function renderAtendimento(c){
   }
   ATD.setores = setores||[]; ATD.meus = (membros||[]).map(m=>m.setor_id);
   ATD.obs = !!(cfg && cfg.modo_observacao);
+  ATD.reconecta = isGer() || reconecta===true;
 
   c.innerHTML = `
     ${ATD.obs?`<div class="card" style="border-color:#b4541a"><b>Modo observação ligado.</b> O sistema lê e organiza, mas <b>nada é enviado ao cliente</b>.</div>`:''}
@@ -1940,7 +1942,7 @@ async function renderAtendimento(c){
       <button class="subtab ${ATD.aba==='contatos'?'active':''}" data-aba="contatos">Contatos</button>
       <button class="subtab ${ATD.aba==='historico'?'active':''}" data-aba="historico">Histórico</button>
       <button class="subtab ${ATD.aba==='agendadas'?'active':''}" data-aba="agendadas">Programadas</button>
-      ${isGer()?`<button class="subtab ${ATD.aba==='conexao'?'active':''}" data-aba="conexao">Conexão</button>`:''}
+      ${ATD.reconecta?`<button class="subtab ${ATD.aba==='conexao'?'active':''}" data-aba="conexao">Conexão</button>`:''}
       <button class="subtab ${ATD.aba==='relatorio'?'active':''}" data-aba="relatorio">Relatório</button>
     </div>
     <div class="${ATD.aba==='conversas'?'':'hidden'}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
@@ -1979,7 +1981,7 @@ async function atdAvisoTeste(){
   if(!data || !data.modo_teste){ cx.innerHTML=''; return; }
   cx.innerHTML=`<div class="it-body" style="background:#fdf4e3;color:#8a6400;border-radius:10px;
       padding:9px 12px;margin-bottom:10px;font-size:13px">
-    ⚠️ <b>Modo teste.</b> O WhatsApp conectado não é o do escritório: só os
+    ⚠️ <b>Modo teste.</b> Só os
     ${(data.numeros_teste||[]).length} número(s) liberados recebem mensagem.
     Qualquer outro contato é recusado antes de sair.
     ${isGer()?'Libere números ou desligue na aba <b>Conexão</b>.':''}
@@ -3036,11 +3038,13 @@ async function atdAgendadas(){
    Ver se o WhatsApp caiu, parear um número novo e reiniciar a conexão sem
    entrar no painel da Z-API com a senha da conta. É a falha que para o
    escritório inteiro, e até aqui dependia de uma pessoa só ter o acesso.
-   Reiniciar e desconectar derrubam o atendimento de todos, então a aba e as
-   chamadas são da gestão — a função confere isso no banco, não aqui. */
+   Reiniciar e desconectar derrubam o atendimento de todos, então a aba é da
+   gestão e de quem ela autorizou a reconectar. Quem não é da gestão só
+   desconecta com a conexão já caída, e não vê o modo teste. A função confere
+   isso no banco, não aqui. */
 async function atdConexao(acao){
   const alvo=$('#atd_corpo'); if(!alvo) return;
-  if(!isGer()){ alvo.innerHTML=emptyBox('Só a gestão vê a conexão.','🔌'); return; }
+  if(!ATD.reconecta){ alvo.innerHTML=emptyBox('Você não tem acesso à conexão.','🔌'); return; }
   loadingCard(alvo);
 
   let r;
@@ -3103,16 +3107,16 @@ async function atdConexao(acao){
       <button class="btn btn-ghost btn-sm" id="cx_re">↻ Atualizar</button>
       <button class="btn btn-ghost btn-sm" id="cx_rest">⟳ Reiniciar conexão</button>
       <button class="btn btn-gold btn-sm" id="cx_qr">📷 Conectar um número</button>
-      <button class="btn btn-ghost btn-sm" id="cx_desc" style="color:var(--err)">Desconectar</button>
+      ${isGer()||!ok?'<button class="btn btn-ghost btn-sm" id="cx_desc" style="color:var(--err)">Desconectar</button>':''}
     </div>
     <div class="it-meta" style="margin-top:10px">Reiniciar e desconectar valem para o escritório inteiro: enquanto a conexão estiver fora, ninguém recebe nem responde.</div>
   </div>
-  <div class="card" id="cx_teste"></div>`;
-  atdModoTeste();
+  ${isGer()?'<div class="card" id="cx_teste"></div>':''}`;
+  if(isGer()) atdModoTeste();
   $('#cx_re').onclick=()=>atdConexao();
   $('#cx_rest').onclick=()=>atdConexao('reiniciar');
   $('#cx_qr').onclick=()=>atdConexao('qr');
-  $('#cx_desc').onclick=()=>{
+  if($('#cx_desc')) $('#cx_desc').onclick=()=>{
     if(confirm('Desconectar o WhatsApp do atendimento?\n\nNinguém recebe nem responde até alguém ler o QR Code de novo.')) atdConexao('desconectar');
   };
 }
