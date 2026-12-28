@@ -398,11 +398,21 @@ function setupRealtime(){
   try{
     if(state.channel) sb.removeChannel(state.channel);
     state.channel = sb.channel('rc-live')
-      .on('postgres_changes',{event:'*',schema:'public'}, ()=>{ if(document.visibilityState==='visible') render(); })
+      .on('postgres_changes',{event:'*',schema:'public'}, (ev)=>{
+        if(document.visibilityState!=='visible') return;
+        // No Atendimento a tela nunca é refeita por evento: apagaria o que a
+        // pessoa está digitando. Lá quem atualiza, por partes, é atdTempoReal.
+        // E mensagem de cliente não muda nada nas outras telas.
+        if(state.view==='atendimento' || ev.table==='mensagens' || ev.table==='conversas') return;
+        render();
+      })
       .subscribe();
   }catch(e){}
 }
-document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible' && state.profile) render(); });
+document.addEventListener('visibilitychange',()=>{ 
+  if(document.visibilityState!=='visible' || !state.profile) return;
+  if(state.view==='atendimento') atdAtualizar(); else render();
+});
 
 /* ============================================================
    NAVIGATION
@@ -1898,7 +1908,7 @@ async function renderSetor(c){
    passa pela edge function "atendimento", porque as credenciais da Z-API são
    segredos do servidor e não podem ficar no navegador.
 ============================================================ */
-const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[], hist:[], histBusca:'', limiteMsgs:300 };
+const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[], hist:[], histBusca:'', limiteMsgs:300, rascunhos:{}, vez:0, relogio:null, atualizando:false, denovo:false };
 
 function atdNomeContato(c){
   return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
@@ -1989,6 +1999,7 @@ async function atdAvisoTeste(){
 }
 
 async function atdCarregar(){
+  const abertaAntes = ATD.abertaId && ATD.convs.some(c=>c.id===ATD.abertaId);
   const {data,error} = await sb.from('conversas')
     .select('id,setor_id,atendente_id,status,nao_lidas,ultima_mensagem_em,ultima_mensagem_resumo,'
           + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,'
@@ -2012,7 +2023,8 @@ async function atdCarregar(){
   atdChips();
   // Alguém do setor pode ter assumido a conversa que eu estava olhando: ela
   // deixa de ser minha e some da lista, então a tela volta sozinha.
-  if(ATD.abertaId && !atdVisiveis().some(c=>c.id===ATD.abertaId)){
+  // Conversa encerrada não conta: ela sai da caixa, mas continua aberta na tela.
+  if(abertaAntes && ATD.convs.some(c=>c.id===ATD.abertaId) && !atdVisiveis().some(c=>c.id===ATD.abertaId)){
     ATD.abertaId=null;
     toast('A conversa que você abriu foi assumida por outra pessoa','');
   }
@@ -2029,7 +2041,10 @@ async function atdCarregar(){
     ATD.encerradas = enc||[];
   } else ATD.encerradas=[];
 
-  if(ATD.abertaId) atdAbrir(ATD.abertaId);
+  if(state.view!=='atendimento') return;
+  if(ATD.abertaId) await atdAbrir(ATD.abertaId);
+  else if(ATD.aba==='historico') atdHistorico();
+  else if(ATD.aba!=='conversas') return;
   else if(ATD.modo==='quadro') atdQuadro();
   else atdLista();
 }
@@ -2099,6 +2114,10 @@ function atdLista(){
 
 async function atdAbrir(id){
   ATD.abertaId=id;
+  // Outra abertura pode começar enquanto esta espera o banco: só a última
+  // desenha, e nada é desenhado se a pessoa já saiu da conversa.
+  const vez=++ATD.vez;
+  const passou=()=>vez!==ATD.vez || ATD.abertaId!==id || state.view!=='atendimento';
   // Conversa encerrada não está na caixa, mas precisa abrir do mesmo jeito:
   // o histórico é o motivo de o sistema existir. Quando não está em memória,
   // busca no banco — as permissões do banco continuam decidindo o que aparece.
@@ -2113,8 +2132,8 @@ async function atdAbrir(id){
       .eq('id',id).maybeSingle();
     c = data || null;
   }
+  if(passou()) return;
   if(!c){ ATD.abertaId=null; return ATD.modo==='quadro'?atdQuadro():atdLista(); }
-  const alvo=$('#atd_corpo'); if(!alvo) return;
 
   // A conversa com o cliente é uma só, como no WhatsApp. Por dentro o sistema
   // separa por atendimento — é isso que permite fila, dono e encerramento —,
@@ -2139,7 +2158,9 @@ async function atdAbrir(id){
     .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
     .in('conversa_id',idsConversa)
     .order('criado_em',{ascending:false}).limit(ATD.limiteMsgs);
+  if(passou()) return;
   if(error){ toast('Não consegui ler as mensagens: '+error.message,'err'); return; }
+  const alvo=$('#atd_corpo'); if(!alvo) return;
   // Veio do mais novo para o mais antigo por causa do limite — na tela, o
   // histórico lê de cima para baixo.
   const msgs=(crus||[]).slice().reverse();
@@ -2165,14 +2186,13 @@ async function atdAbrir(id){
   if(!encerrada && (souEu||isGer())) acoes.push('<button class="btn btn-ghost btn-sm" data-a="transferir">Transferir</button>');
   if(!encerrada && (souEu||isGer())) acoes.push('<button class="btn btn-ghost btn-sm" data-a="encerrar">Encerrar</button>');
 
-  alvo.innerHTML=`<div class="card">
-    <div class="it-top" style="align-items:center;gap:10px">
+  const cabHtml=`<div class="it-top" style="align-items:center;gap:10px">
       <button class="btn btn-ghost btn-sm" data-a="voltar">← Conversas</button>
       <div style="flex:1"><div class="it-title">${esc(atdNomeContato(c))}</div>
       <div class="it-meta"><span>${pistas.join(' · ')}</span></div></div>
     </div>
-    <div style="display:flex;gap:7px;flex-wrap:wrap;margin:10px 0">${acoes.join('')}</div>
-    <div class="atd-msgs" id="atd_msgs">${temMais?'<button class="btn btn-ghost btn-sm" id="atd_mais" style="align-self:center;margin-bottom:8px">↑ Ver conversas mais antigas</button>':''}${(()=>{ let atual=null; return (msgs||[]).map(m=>{
+    <div style="display:flex;gap:7px;flex-wrap:wrap;margin:10px 0">${acoes.join('')}</div>`;
+  const msgsHtml=`${temMais?'<button class="btn btn-ghost btn-sm" id="atd_mais" style="align-self:center;margin-bottom:8px">↑ Ver conversas mais antigas</button>':''}${(()=>{ let atual=null; return (msgs||[]).map(m=>{
       // Marca onde um atendimento termina e outro começa. Sem isso o histórico
       // vira um bloco só e ninguém sabe o que foi tratado em que dia.
       let divisor='';
@@ -2213,8 +2233,8 @@ async function atdAbrir(id){
         ? `<button class="atd-citar" data-citar="${m.id}" title="Responder citando">↩</button>` : '';
       return divisor+`<div class="atd-b ${classe}">${autor?`<div class="au">${autor}</div>`:''}${cit}${texto}${anexo}
         <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${atdEntrega(m)}${citar}</div></div>`;
-    }).join(''); })()}</div>
-    ${encerrada
+    }).join(''); })()}`;
+  const compHtml=`${encerrada
       ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — reabra para responder.</div>`
       : souEu
       ? `${ATD.citando?`<div class="atd-citando"><div>↩ ${esc(ATD.citando.resumo)}</div>
@@ -2230,13 +2250,56 @@ async function atdAbrir(id){
            <button class="btn btn-gold" id="atd_env">Enviar</button></div>`
       : `<div class="it-body" style="text-align:center;opacity:.8">${c.atendente_id
           ? `Em atendimento por <b>${esc(ATD.nomes[c.atendente_id]||'outra pessoa')}</b>. Para responder, a conversa precisa ser transferida para você.`
-          : 'Clique em <b>Assumir</b> para responder esta conversa.'}</div>`}
-  </div>`;
+          : 'Clique em <b>Assumir</b> para responder esta conversa.'}</div>`}`;
 
-  const cx=$('#atd_msgs'); if(cx) cx.scrollTop=cx.scrollHeight;
+  // Mensagem nova de qualquer cliente passa por aqui. Se a conversa já está na
+  // tela, só troca o que mudou: a caixa de escrever, o áudio em gravação, as
+  // respostas prontas e a posição da leitura ficam como a pessoa deixou.
+  let cartao=$('#atd_cartao');
+  const mesma = !!cartao && cartao.dataset.conversa===id;
+  if(!mesma){
+    alvo.innerHTML=`<div class="card" id="atd_cartao" data-conversa="${id}">
+      <div id="atd_cab"></div><div class="atd-msgs" id="atd_msgs"></div><div id="atd_comp"></div></div>`;
+    cartao=$('#atd_cartao');
+  }
+  $('#atd_cab').innerHTML=cabHtml;
+
+  const cx=$('#atd_msgs');
+  let novasMidias=[];
+  if(cartao._msgs!==msgsHtml){
+    const doFim = cx.scrollHeight-cx.scrollTop-cx.clientHeight;
+    const topo = cx.scrollTop;
+    // Anexo já aberto é reaproveitado, senão cada mensagem nova baixaria de
+    // novo todas as imagens da conversa.
+    const abertos={};
+    cx.querySelectorAll('[data-midia]').forEach(el=>{ abertos[el.dataset.midia]=el; });
+    cx.innerHTML=msgsHtml;
+    cx.querySelectorAll('[data-midia]').forEach(el=>{
+      const velho=abertos[el.dataset.midia];
+      if(velho) el.replaceWith(velho); else novasMidias.push(el);
+    });
+    cartao._msgs=msgsHtml;
+    if(ATD.maisAntigas) cx.scrollTop=cx.scrollHeight-cx.clientHeight-doFim;
+    else if(!mesma || doFim<80) cx.scrollTop=cx.scrollHeight;
+    else cx.scrollTop=topo;
+  }
+  ATD.maisAntigas=false;
+
+  if(cartao._comp!==compHtml){
+    const antes=$('#atd_txt'), focada = !!antes && document.activeElement===antes;
+    $('#atd_comp').innerHTML=compHtml;
+    cartao._comp=compHtml;
+    const cxTxt=$('#atd_txt');
+    if(cxTxt){
+      cxTxt.value=ATD.rascunhos[id]||'';
+      if(cxTxt.value){ cxTxt.style.height='auto'; cxTxt.style.height=Math.min(cxTxt.scrollHeight,140)+'px'; }
+      if(focada) cxTxt.focus();
+    }
+  }
+
   const mais=$('#atd_mais');
-  if(mais) mais.onclick=()=>{ ATD.limiteMsgs += 300; atdAbrir(id); };
-  alvo.querySelectorAll('[data-midia]').forEach(el=>{
+  if(mais) mais.onclick=()=>{ ATD.limiteMsgs += 300; ATD.maisAntigas=true; atdAbrir(id); };
+  novasMidias.forEach(el=>{
     const b=el.querySelector('button');
     if(b) b.onclick=()=>atdAbrirAnexo(el);
     // Imagem e áudio abrem sozinhos: é o que a pessoa quer ver sem clicar.
@@ -2245,7 +2308,7 @@ async function atdAbrir(id){
   alvo.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>atdAcao(b.dataset.a,c));
   const t=$('#atd_txt');
   if(t){
-    t.oninput=()=>{t.style.height='auto';t.style.height=Math.min(t.scrollHeight,140)+'px';};
+    t.oninput=()=>{ATD.rascunhos[id]=t.value;t.style.height='auto';t.style.height=Math.min(t.scrollHeight,140)+'px';};
     t.onkeydown=e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();atdEnviar();} };
     $('#atd_env').onclick=atdEnviar;
     $('#atd_clipe').onclick=()=>$('#atd_arq').click();
@@ -2336,18 +2399,22 @@ async function atdAcao(acao,c){
 async function atdEnviar(){
   const t=$('#atd_txt'); if(!t) return;
   const texto=t.value.trim(); if(!texto||!ATD.abertaId) return;
-  const btn=$('#atd_env'); btn.disabled=true;
+  const btn=$('#atd_env'); if(btn.disabled) return;
+  const idConversa=ATD.abertaId; btn.disabled=true;
   try{
     const {data:{session}} = await sb.auth.getSession();
     const r=await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar',{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
-      body:JSON.stringify({conversa_id:ATD.abertaId,texto,
+      body:JSON.stringify({conversa_id:idConversa,texto,
         responde_a: ATD.citando ? ATD.citando.id : null})
     });
     const resp=await r.json();
     if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
-    t.value=''; t.style.height='auto'; ATD.citando=null;
+    // O que foi digitado enquanto esta mensagem saía continua na caixa.
+    const resto=t.value.trim()===texto ? '' : (t.value.startsWith(texto) ? t.value.slice(texto.length).trimStart() : t.value);
+    ATD.rascunhos[idConversa]=resto;
+    t.value=resto; t.style.height='auto'; ATD.citando=null;
     if(resp.observacao) toast('Modo observação: registrada, NÃO enviada ao cliente','');
     await atdCarregar();
   }catch(err){
@@ -2364,6 +2431,7 @@ async function atdAnexar(arq){
 
   const clipe=$('#atd_clipe'); const txt=$('#atd_txt');
   const legenda = txt ? txt.value.trim() : '';
+  const idConversa=ATD.abertaId;
   clipe.disabled=true; clipe.textContent='…';
   try{
     const dados = await new Promise((ok,err)=>{
@@ -2374,11 +2442,11 @@ async function atdAnexar(arq){
     const r = await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar-anexo',{
       method:'POST',
       headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
-      body:JSON.stringify({conversa_id:ATD.abertaId,nome:arq.name,mime:arq.type,dados,legenda})
+      body:JSON.stringify({conversa_id:idConversa,nome:arq.name,mime:arq.type,dados,legenda})
     });
     const resp=await r.json();
     if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
-    if(txt){ txt.value=''; txt.style.height='auto'; }
+    if(txt){ txt.value=''; txt.style.height='auto'; delete ATD.rascunhos[idConversa]; }
     toast(resp.observacao?'Modo observação: registrado, NÃO enviado':'Arquivo enviado','ok');
     await atdCarregar();
   }catch(err){
@@ -2460,7 +2528,7 @@ async function atdRapidas(c){
   caixa.querySelectorAll('[data-rr]').forEach(el=>el.onclick=async()=>{
     const r=lista.find(x=>x.id===el.dataset.rr); if(!r||!txt) return;
     txt.value = txt.value ? (txt.value.replace(/\s*$/,'') + '\n' + r.texto) : r.texto;
-    txt.style.height='auto'; txt.style.height=Math.min(txt.scrollHeight,140)+'px';
+    txt.oninput&&txt.oninput();
     txt.focus();
     caixa.dataset.aberto='0'; caixa.innerHTML='';
     // Contar uso é o que faz a lista se ordenar sozinha pelo que a equipe usa.
@@ -3311,15 +3379,29 @@ async function atdRelatorio(){
   alvo.querySelectorAll('[data-d]').forEach(b=>b.onclick=()=>{ATD.dias=+b.dataset.d;atdRelatorio();});
 }
 
+/* Atualiza sem refazer a tela. Uma mensagem gera vários eventos seguidos:
+   espera um instante, junta todos e nunca roda duas vezes ao mesmo tempo. */
+function atdAtualizar(){
+  clearTimeout(ATD.relogio);
+  ATD.relogio=setTimeout(async()=>{
+    if(state.view!=='atendimento' || document.visibilityState!=='visible') return;
+    if(ATD.atualizando){ ATD.denovo=true; return; }
+    ATD.atualizando=true;
+    try{
+      if(ATD.aba==='conversas') await atdCarregar();
+      else if(ATD.abertaId) await atdAbrir(ATD.abertaId);
+    }finally{
+      ATD.atualizando=false;
+      if(ATD.denovo){ ATD.denovo=false; atdAtualizar(); }
+    }
+  },400);
+}
+
 function atdTempoReal(){
   if(ATD.canal) sb.removeChannel(ATD.canal);
   ATD.canal = sb.channel('atendimento-tela')
-    .on('postgres_changes',{event:'INSERT',schema:'public',table:'mensagens'},()=>{
-      if(state.view==='atendimento') atdCarregar();
-    })
-    .on('postgres_changes',{event:'*',schema:'public',table:'conversas'},()=>{
-      if(state.view==='atendimento') atdCarregar();
-    })
+    .on('postgres_changes',{event:'*',schema:'public',table:'mensagens'},atdAtualizar)
+    .on('postgres_changes',{event:'*',schema:'public',table:'conversas'},atdAtualizar)
     .subscribe();
 }
 
