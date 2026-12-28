@@ -2641,7 +2641,7 @@ async function atdAbrir(id){
       } else if(m.midia_nome || (m.tipo!=='text' && m.tipo && m.tipo!=='call')){
         anexo = `<div class="it-meta">📎 ${esc(m.midia_nome||m.tipo)} <span style="opacity:.7">(não guardado)</span></div>`;
       }
-      const extras=[]; if(m.editada_em) extras.push('editada');
+      const extras=[]; if(m.editada_em) extras.push(isGer()?`<button class="atd-citar" style="padding:0;text-decoration:underline" data-versoes="${m.id}" title="Ver o texto original">editada</button>`:'editada');
       if(m.apagada_pelo_cliente_em) extras.push('apagada pelo cliente');
       if(m.apagada_em) extras.push(`🚫 apagada para o cliente por ${esc(ATD.nomes[m.apagada_por]||'equipe')} em ${atdHora(m.apagada_em)}`);
       // Citação: em conversa longa, e principalmente em grupo, a resposta sem
@@ -2653,8 +2653,10 @@ async function atdAbrir(id){
         ? `<button class="atd-citar" data-citar="${m.id}" title="Responder citando">↩</button>` : '';
       const apagar = atdPodeApagar(m,c)
         ? `<button class="atd-citar" data-apagar="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">🗑</button>` : '';
+      const editar = atdPodeEditar(m)
+        ? `<button class="atd-citar" data-editar="${m.id}" title="Editar mensagem" aria-label="Editar mensagem">✏️</button>` : '';
       return divisor+`<div class="atd-b ${classe}${m.apagada_em?' atd-apagada':''}">${autor?`<div class="au">${autor}</div>`:''}${cit}${m.apagada_em&&texto?`<s>${texto}</s>`:texto}${anexo}
-        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${m.apagada_em?'':atdEntrega(m)}${citar}${apagar}</div></div>`;
+        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${m.apagada_em?'':atdEntrega(m)}${citar}${editar}${apagar}</div></div>`;
     }).join(''); })()}`;
   const compHtml=`${encerrada
       ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — ${atendo?'reabra':'comece um atendimento'} para responder.</div>`
@@ -2749,6 +2751,10 @@ async function atdAbrir(id){
   alvo.querySelectorAll('[data-apagar]').forEach(b=>b.onclick=()=>{
     const m=(msgs||[]).find(x=>x.id===b.dataset.apagar); if(m) atdApagar(m,b);
   });
+  alvo.querySelectorAll('[data-editar]').forEach(b=>b.onclick=()=>{
+    const m=(msgs||[]).find(x=>x.id===b.dataset.editar); if(m) atdEditar(m);
+  });
+  alvo.querySelectorAll('[data-versoes]').forEach(b=>b.onclick=()=>atdVersoes(b.dataset.versoes));
   // Só quem atende (ou qualquer um, enquanto está na fila) dá a conversa por
   // lida. A gestão espiando a conversa de alguém não pode apagar o aviso dela.
   if((c.nao_lidas||0)>0 && (souEu || (!c.atendente_id && atendo))){
@@ -2861,6 +2867,59 @@ async function atdApagar(m,btn){
   }catch(err){
     toast('Não consegui apagar: '+err.message,'err');
   }finally{ btn.disabled=false; }
+}
+
+/* Só o autor edita, porque a mensagem sai assinada com o nome dele. O WhatsApp
+   aceita até 15 minutos; o lápis fica à vista por um dia para que, passado o
+   prazo, a pessoa saiba o motivo em vez de procurar o botão. */
+const ATD_PRAZO_EDITAR=15*60*1000;
+function atdPodeEditar(m){
+  return m.direcao==='saida' && m.tipo==='text' && !m.automatica && m.autor_id===state.profile.id
+    && !m.apagada_em && !!m.wa_message_id && !m.importada_em
+    && Date.now()-new Date(m.criado_em).getTime() < 24*60*60*1000;
+}
+
+function atdEditar(m){
+  const venceu=()=>Date.now()-new Date(m.criado_em).getTime() > ATD_PRAZO_EDITAR;
+  const aviso='Já passaram 15 minutos do envio e o WhatsApp não deixa mais editar. Você ainda pode apagar e enviar de novo.';
+  if(venceu()) return toast(aviso,'err');
+  openModal(`<div class="modal-h"><h3>✏️ Editar mensagem</h3></div>
+    <div class="modal-b"><div class="card-sub" style="margin-bottom:12px">O texto muda no WhatsApp do cliente, com a marca "editada". O original fica guardado.</div>
+      <div class="fg"><textarea id="ae_txt" rows="5" maxlength="4000" aria-label="Texto da mensagem">${esc(m.corpo||'')}</textarea></div></div>
+    <div class="modal-f"><button class="btn btn-ghost" onclick="closeModal()">Cancelar</button><button class="btn btn-gold" id="ae_ok">Salvar</button></div>`);
+  const cx=$('#ae_txt'), ok=$('#ae_ok');
+  cx.focus(); cx.setSelectionRange(cx.value.length,cx.value.length);
+  ok.onclick=async()=>{
+    const texto=cx.value.trim();
+    if(!texto) return toast('Escreva o texto da mensagem','err');
+    if(texto===(m.corpo||'').trim()) return closeModal();
+    if(venceu()) return toast(aviso,'err');
+    ok.disabled=true;
+    try{
+      const {data:{session}} = await sb.auth.getSession();
+      const r=await fetch(SUPABASE_URL+'/functions/v1/atendimento/editar',{
+        method:'POST',
+        headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+        body:JSON.stringify({mensagem_id:m.id,texto})
+      });
+      const resp=await r.json();
+      if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
+      closeModal(); toast('Mensagem editada','ok');
+      await atdCarregar();
+    }catch(err){
+      toast('Não consegui editar: '+err.message,'err');
+    }finally{ ok.disabled=false; }
+  };
+}
+
+/* O que estava escrito antes de cada edição. Só a gerência lê. */
+async function atdVersoes(id){
+  const {data,error}=await sb.from('mensagens_edicoes').select('texto_anterior,editado_em')
+    .eq('mensagem_id',id).eq('enviada_ao_cliente',true).order('editado_em');
+  if(error) return toast('Não consegui ler o texto original: '+error.message,'err');
+  openModal(`<div class="modal-h"><h3>Texto antes da edição</h3></div>
+    <div class="modal-b">${(data||[]).map(v=>`<div class="it-body" style="white-space:pre-wrap;margin-bottom:12px">${esc(v.texto_anterior||'')}<div class="it-meta">até ${fmtDateTime(v.editado_em)}</div></div>`).join('')||'Nenhuma versão guardada.'}</div>
+    <div class="modal-f"><button class="btn btn-gold" onclick="closeModal()">Fechar</button></div>`);
 }
 
 async function atdEnviar(){
@@ -4369,7 +4428,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v77';
+const APP_VERSAO='record-conecta-v78';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
