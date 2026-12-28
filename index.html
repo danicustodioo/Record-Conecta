@@ -1542,6 +1542,7 @@ function tarefaModal(t=null, profs=[]){
    na tarefa e envia dali. Quem vê é decidido no banco: responsável, quem criou,
    o departamento e a gerência. O lembrete é o mesmo das outras tarefas
    (função lembrete-reuniao, todo dia às 8h). */
+const DEP_DO_SETOR={'Fiscal':'fiscal','Departamento Pessoal':'pessoal','Contábil':'contabil','Societário':'paralegal','Financeiro':'gerencia'};
 function hojeISO(){ return toInputDT(new Date()).slice(0,10); }
 async function atdGerarTarefa(c){
   const [{data:profs},{data:ult}] = await Promise.all([
@@ -1558,13 +1559,19 @@ async function atdGerarTarefa(c){
        <div class="fg"><label>Data de entrega *</label><input type="date" id="ta_prazo" min="${hojeISO()}"></div>
        <div class="fg"><label>Prioridade</label><select id="ta_prio">${Object.entries(TAREFA_PRIOR).map(([k,v])=>`<option value="${k}" ${k==='media'?'selected':''}>${v}</option>`).join('')}</select></div>
      </div>
+     <div class="form-grid two">
      <div class="fg"><label>Responsável</label><select id="ta_resp">${(profs||[]).map(p=>`<option value="${p.id}" ${p.id===state.profile.id?'selected':''}>${esc(p.nome)} · ${esc(DEPTS[p.departamento]||p.departamento)}</option>`).join('')}</select></div>
+     <div class="fg"><label>Departamento</label><select id="ta_dep">${Object.entries(DEPTS).map(([k,v])=>`<option value="${k}" ${k===(DEP_DO_SETOR[atdNomeSetor(c.setor_id)]||state.profile.departamento)?'selected':''}>${v}</option>`).join('')}</select></div>
+     </div>
      <div class="card-sub" id="ta_quem"></div>
    </div></div>
    <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-primary btn-sm" id="ta_save">Gerar tarefa</button></div>`);
   const resp=()=>(profs||[]).find(p=>p.id===$('#ta_resp').value);
-  const quem=()=>{ const p=resp(); $('#ta_quem').textContent = p ? `Aparece para ${p.nome}, para o departamento ${DEPTS[p.departamento]||p.departamento} e para a gerência.` : ''; };
-  $('#ta_resp').onchange=quem; quem();
+  const quem=()=>{ const p=resp(); $('#ta_quem').textContent = p ? `Aparece para ${p.nome}, para o departamento ${DEPTS[$('#ta_dep').value]} e para a gerência.` : ''; };
+  // Começa no departamento da conversa: a gestora que gera a tarefa no grupo do
+  // Contábil quer que o Contábil veja. Escolher alguém de outro setor leva junto.
+  $('#ta_resp').onchange=()=>{ const p=resp(); if(p && p.departamento!=='gerencia') $('#ta_dep').value=p.departamento; quem(); };
+  $('#ta_dep').onchange=quem; quem();
   $('#ta_tit').focus();
   $('#ta_save').onclick=async ()=>{
     const p=resp(), titulo=$('#ta_tit').value.trim(), prazo=$('#ta_prazo').value;
@@ -1574,7 +1581,7 @@ async function atdGerarTarefa(c){
     if(!p) return toast('Escolha o responsável.','err');
     const bt=$('#ta_save'); bt.disabled=true;
     const {data,error}=await sb.from('tarefas').insert({ titulo, descricao:$('#ta_desc').value.trim(), prazo,
-      prioridade:$('#ta_prio').value, encarregados:[p.id], departamento:p.departamento, origem:'atendimento',
+      prioridade:$('#ta_prio').value, encarregados:[p.id], departamento:$('#ta_dep').value, origem:'atendimento',
       contato_id:c.contato.id, conversa_id:c.id, cliente_nome:atdNomeContato(c) }).select('id').single();
     if(error){ bt.disabled=false; return toast('Não consegui gerar: '+error.message,'err'); }
     // Fica na conversa, só para a equipe: evita gerar a mesma tarefa duas vezes.
@@ -4260,7 +4267,7 @@ if ('serviceWorker' in navigator) {
       const reg=await navigator.serviceWorker.register('./sw.js', { updateViaCache:'none' });
       reg.update();
       document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible') reg.update(); });
-      setInterval(()=>reg.update(), 60*60*1000);
+      setInterval(()=>reg.update().catch(()=>{}), 10*60*1000);
     }catch(e){}
   });
 }
