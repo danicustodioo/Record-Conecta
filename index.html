@@ -1952,9 +1952,16 @@ async function renderSetor(c){
    passa pela edge function "atendimento", porque as credenciais da Z-API são
    segredos do servidor e não podem ficar no navegador.
 ============================================================ */
-const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[], hist:[], histBusca:'', limiteMsgs:300, rascunhos:{}, vez:0, relogio:null, atualizando:false, denovo:false };
+const ATD = { aba:'conversas', setor:'todos', abertaId:null, convs:[], setores:[], meus:[], nomes:{}, canal:null, obs:false, dias:30, espera:{}, citando:null, rapidas:null, gravando:null, modo:'lista', encerradas:[], grupos:[], hist:[], histBusca:'', limiteMsgs:300, rascunhos:{}, vez:0, relogio:null, atualizando:false, denovo:false };
 
+/* O grupo pode estar em dois contatos, o da agenda (com nome) e o do WhatsApp
+   (às vezes sem). O banco devolve os dois juntos, com o nome que tiver. */
+function atdGrupoDe(c){
+  const id=c.contato && c.contato.id;
+  return (id && ATD.grupos.find(g=>g.contato_ids.includes(id))) || null;
+}
 function atdNomeContato(c){
+  const g=atdGrupoDe(c); if(g) return g.nome;
   return (c.contato && (c.contato.nome || c.contato.nome_perfil || c.contato.wa_id)) || 'Sem nome';
 }
 function atdNomeSetor(id){
@@ -2053,6 +2060,12 @@ async function atdCarregar(){
   if(error){ toast('Não consegui ler as conversas: '+error.message,'err'); return; }
   ATD.convs = data||[];
 
+  // Se falhar, fica a lista que já estava: grupo a menos não pode derrubar a
+  // tela de atendimento.
+  const {data:grupos,error:erroGrupos} = await sb.rpc('grupos_do_atendimento');
+  if(erroGrupos) console.warn('grupos_do_atendimento', erroGrupos.message);
+  else ATD.grupos = grupos||[];
+
   // Espera do cliente, calculada no banco em minutos de expediente e já
   // restrita ao que esta pessoa enxerga.
   ATD.espera={};
@@ -2095,9 +2108,10 @@ async function atdCarregar(){
 
 function atdChips(){
   const alvo=$('#atd_chips'); if(!alvo) return;
-  const lista=[{id:'todos',nome:'Todas'},...atdSetoresVisiveis()];
+  const lista=[{id:'todos',nome:'Todas'},{id:'grupos',nome:'Grupos'},...atdSetoresVisiveis()];
   alvo.innerHTML=lista.map(s=>{
     const n = s.id==='todos' ? atdVisiveis().length
+            : s.id==='grupos' ? atdVisiveis().filter(c=>c.contato&&c.contato.eh_grupo).length + atdGruposParados().length
             : ATD.convs.filter(c=>c.setor_id===s.id).length;
     return `<button class="atd-chip ${ATD.setor===s.id?'active':''}" data-s="${s.id}">${esc(s.nome)}<span class="n">${n}</span></button>`;
   }).join('');
@@ -2121,17 +2135,35 @@ function atdVisiveis(){
   return itens;
 }
 
+/* Grupos sem atendimento aberto. Conversa de cliente encerrada sai da caixa,
+   mas o grupo continua à mão, como no WhatsApp. O que tem atendimento aberto já
+   está em ATD.convs, e lá segue a regra de quem assumiu. */
+function atdGruposParados(){
+  const abertos=new Set(ATD.convs.map(c=>c.contato&&c.contato.id).filter(Boolean));
+  return ATD.grupos.filter(g=>g.status==='encerrada' && !g.contato_ids.some(id=>abertos.has(id)))
+    .map(g=>({id:g.conversa_id, setor_id:g.setor_id, status:g.status, nao_lidas:0,
+      ultima_mensagem_em:g.ultima_mensagem_em, ultima_mensagem_resumo:g.ultima_mensagem_resumo,
+      contato:{id:g.contato_ids[0], nome:g.nome, eh_grupo:true}}));
+}
+
 function atdLista(){
   const alvo=$('#atd_corpo'); if(!alvo) return;
   let itens=atdVisiveis();
-  if(ATD.setor!=='todos') itens=itens.filter(c=>c.setor_id===ATD.setor);
-  if(!itens.length){ alvo.innerHTML=`<div class="card">${emptyBox('Nenhuma conversa aberta aqui.','💬')}</div>`; return; }
+  if(ATD.setor==='grupos') itens=itens.filter(c=>c.contato&&c.contato.eh_grupo);
+  else if(ATD.setor!=='todos') itens=itens.filter(c=>c.setor_id===ATD.setor);
+  const abertas=itens.length;
+  if(ATD.setor==='todos'||ATD.setor==='grupos'){
+    itens=[...itens,...atdGruposParados()]
+      .sort((a,b)=>new Date(b.ultima_mensagem_em||0)-new Date(a.ultima_mensagem_em||0));
+  }
+  const parados=itens.length-abertas;
+  if(!itens.length){ alvo.innerHTML=`<div class="card">${emptyBox(ATD.setor==='grupos'?'Nenhum grupo do seu setor ainda.':'Nenhuma conversa aberta aqui.','💬')}</div>`; return; }
 
-  alvo.innerHTML=`<div class="card"><h3>Conversas</h3><div class="card-sub">${itens.length} aberta(s)</div>`
+  alvo.innerHTML=`<div class="card"><h3>${ATD.setor==='grupos'?'Grupos':'Conversas'}</h3><div class="card-sub">${abertas} aberta(s)${parados?` · ${parados} grupo(s) sem atendimento aberto`:''}</div>`
     + itens.map(c=>{
         const marcas=[`<span class="chip">${esc(atdNomeSetor(c.setor_id))}</span>`];
         if(c.contato && c.contato.eh_grupo) marcas.push('<span class="chip">grupo</span>');
-        marcas.push(c.atendente_id
+        if(c.status!=='encerrada') marcas.push(c.atendente_id
           ? `<span class="chip">${esc(ATD.nomes[c.atendente_id]||'em atendimento')}</span>`
           : '<span class="chip pri-alta">sem atendente</span>');
         if(c.verificar_setor) marcas.push('<span class="chip pri-alta">verificar setor</span>');
@@ -2188,9 +2220,10 @@ async function atdAbrir(id){
   let idsConversa = [id];
   let conversasDoContato = {};
   if(contatoId){
+    const grupo = atdGrupoDe(c);
     const {data:outras} = await sb.from('conversas')
       .select('id,aberta_em,encerrada_em,status,setor_id')
-      .eq('contato_id',contatoId).order('aberta_em',{ascending:false}).limit(500);
+      .in('contato_id',grupo?grupo.contato_ids:[contatoId]).order('aberta_em',{ascending:false}).limit(500);
     if(outras && outras.length){
       idsConversa = outras.map(x=>x.id);
       outras.forEach(x=>{ conversasDoContato[x.id]=x; });
@@ -2407,6 +2440,9 @@ async function atdAcao(acao,c){
 
   if(acao==='reabrir'){
     const {error}=await sb.rpc('reabrir_conversa',{_conversa_id:c.id});
+    // Só um atendimento aberto por contato: o outro pode estar num setor que
+    // esta pessoa não vê, e a mensagem do banco não explicaria isso.
+    if(error && error.code==='23505') return toast('Já existe um atendimento aberto com este contato em outro setor','err');
     if(error) return toast('Não reabriu: '+error.message,'err');
     toast('Conversa reaberta','ok'); return atdCarregar();
   }
@@ -3907,7 +3943,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v64';
+const APP_VERSAO='record-conecta-v65';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
