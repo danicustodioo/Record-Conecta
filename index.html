@@ -1393,6 +1393,7 @@ async function renderTarefas(c){
       <select id="tDep"><option value="">Todos os setores</option>${Object.entries(DEPTS_TODOS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>
       <select id="tEnc"><option value="">Todos encarregados</option><option value="__me">Minhas tarefas</option>${(profs||[]).map(p=>`<option value="${p.id}">${esc(p.nome)}</option>`).join('')}</select>
       <select id="tStatus"><option value="">Todos status</option><option value="a_fazer">A fazer</option><option value="em_andamento">Em andamento</option><option value="concluida">Concluída</option></select>
+      <select id="tEntre"><option value="">Todas as tarefas</option><option value="rec">📥 Recebidas de outro departamento</option><option value="env">📤 Enviadas a outro departamento</option></select>
       <div style="display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden">
         <button class="btn btn-sm" id="tvLista" style="border-radius:0">☰ Lista</button>
         <button class="btn btn-sm" id="tvKanban" style="border-radius:0">▦ Kanban</button>
@@ -1414,6 +1415,15 @@ async function renderTarefas(c){
     return `<span>🗓 ${fmtDate(t.prazo)}</span>`;
   };
   const prioChip = p => `<span class="chip" ${p==='alta'?'style="background:#fdece9;color:var(--danger)"':(p==='media'?'style="background:#fff3d6;color:#a9791b"':'style="background:#eef2f7;color:#5a6b82"')}>${TAREFA_PRIOR[p]}</span>`;
+  // O departamento que gerou acompanha (só leitura) até ver concluída.
+  const enviadaPorNos = t => !!t.de_departamento && t.departamento!==state.profile.departamento && (t.de_departamento===state.profile.departamento || t.created_by===state.profile.id);
+  const entreChip = t => {
+    const quem=nomeDe(t.created_by)?' · '+esc(nomeDe(t.created_by)):'', de=esc(DEPTS[t.de_departamento]||t.de_departamento);
+    return `<span class="chip">${t.departamento===state.profile.departamento?`📥 Recebida de ${de}${quem}`:enviadaPorNos(t)?`📤 Enviada por ${de}${quem} para`:`📨 ${de}${quem} →`}</span>`;
+  };
+  const andamentoChip = t => t.status==='concluida'
+    ? `<span class="chip" style="background:#e6f4ea;color:#23703a">✅ Concluída${t.concluida_em?' em '+fmtDateTime(t.concluida_em):''}</span>`
+    : `<span class="chip">${t.status==='em_andamento'?'▶ Em andamento':'⏳ Ainda não começou'}</span>`;
   const card = (t, hideMeet) => {
     const ids = encIds(t);
     // Da conversa, o departamento inteiro pode tocar; excluir é de quem criou ou da gerência.
@@ -1425,7 +1435,7 @@ async function renderTarefas(c){
     return `<div class="item" ${atrasada(t)?'style="border-left:3px solid var(--danger);background:#fff6f4"':(t.status==='concluida'?'style="opacity:.72"':'')}>
       <div class="it-top"><div>
         <div class="it-title">${t.status==='concluida'?'✅ ':''}${esc(t.titulo)}</div>
-        <div class="it-meta">${recebida?`<span class="chip">📨 ${esc(DEPTS[t.de_departamento]||t.de_departamento)}${nomeDe(t.created_by)?' · '+esc(nomeDe(t.created_by)):''} →</span>`:''}${depChip(t.departamento)}${recebida&&!owner?`<span class="chip">${{a_fazer:'A fazer',em_andamento:'Em andamento',concluida:'Concluída'}[t.status]}</span>`:''}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:(recebida?'':'<span class="chip">sem encarregado</span>')}${hideMeet?'':meetChip(t)}${atd?`<span class="chip">💬 ${esc(t.cliente_nome||'cliente')}</span>`:''}</div>
+        <div class="it-meta">${recebida?entreChip(t):''}${depChip(t.departamento)}${recebida&&!owner?andamentoChip(t):''}${prioChip(t.prioridade)}${prazoTxt(t)}${encNomes?`<span>👤 ${esc(encNomes)}</span>`:(recebida?'':'<span class="chip">sem encarregado</span>')}${hideMeet?'':meetChip(t)}${atd?`<span class="chip">💬 ${esc(t.cliente_nome||'cliente')}</span>`:''}</div>
       </div>${owner||exclui?`<div class="row-actions">${owner?`<button class="icon-btn" data-tedit="${t.id}">✎</button>`:''}${exclui?`<button class="icon-btn" data-tdel="${t.id}">🗑</button>`:''}</div>`:''}</div>
       ${t.descricao?`<div class="it-body">${esc(t.descricao)}</div>`:''}
       ${t.andamento?`<div class="it-body" style="background:#f6f8fb;border-radius:6px;padding:6px 8px"><b>Andamento:</b> ${esc(t.andamento)}</div>`:''}
@@ -1452,8 +1462,8 @@ async function renderTarefas(c){
     box.querySelectorAll('[data-gmeet]').forEach(b=>b.onclick=()=>verAta(b.dataset.gmeet));
   };
   const draw=()=>{
-    const dep=$('#tDep').value, enc=$('#tEnc').value, st=$('#tStatus').value;
-    const list=(rows||[]).filter(t=>(!dep||t.departamento===dep)&&(!enc||(enc==='__me'?encIds(t).includes(String(state.profile.id)):encIds(t).includes(String(enc))))&&(!st||t.status===st));
+    const dep=$('#tDep').value, enc=$('#tEnc').value, st=$('#tStatus').value, entre=$('#tEntre').value, meu=state.profile.departamento;
+    const list=(rows||[]).filter(t=>(!dep||t.departamento===dep||t.de_departamento===dep)&&(!entre||(t.de_departamento&&(entre==='rec'?t.departamento===meu:enviadaPorNos(t))))&&(!enc||(enc==='__me'?encIds(t).includes(String(state.profile.id)):encIds(t).includes(String(enc))))&&(!st||t.status===st));
     const box=$('#tBody');
     paintView();
     if(!list.length){ box.innerHTML=`<div class="card">${emptyBox('Nenhuma tarefa por aqui.','✔')}</div>`; return; }
@@ -1484,7 +1494,7 @@ async function renderTarefas(c){
   $('#tvLista').onclick=()=>{ modo='lista'; state.tarefaView=modo; draw(); };
   $('#tvKanban').onclick=()=>{ modo='kanban'; state.tarefaView=modo; draw(); };
   $('#tvReuniao').onclick=()=>{ modo='reuniao'; state.tarefaView=modo; draw(); };
-  $('#tDep').onchange=draw; $('#tEnc').onchange=draw; $('#tStatus').onchange=draw;
+  $('#tDep').onchange=draw; $('#tEnc').onchange=draw; $('#tStatus').onchange=draw; $('#tEntre').onchange=draw;
   draw();
 }
 async function mudarStatusTarefa(id, st){
@@ -1589,7 +1599,7 @@ async function atdGerarTarefa(c){
   const quem=()=>{
     const d=DEPTS[dep()], p=resp();
     $('#ta_quem').textContent = !d ? ''
-      : outro() ? `Vai para o departamento ${d}. Só ele pode concluir ou mudar a data. Você e a gerência acompanham.`
+      : outro() ? `Vai para o departamento ${d}. Só ele pode concluir ou mudar a data. O departamento ${DEPTS[origemDep]} e a gerência acompanham na aba Tarefas.`
       : `Aparece para ${p?p.nome+', para ':''}o departamento ${d} e para a gerência.`;
   };
   // Só gente do departamento escolhido; quem gera para o próprio setor também
@@ -4319,7 +4329,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v74';
+const APP_VERSAO='record-conecta-v75';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
