@@ -1429,7 +1429,7 @@ async function renderTarefas(c){
       </div>${owner||exclui?`<div class="row-actions">${owner?`<button class="icon-btn" data-tedit="${t.id}">✎</button>`:''}${exclui?`<button class="icon-btn" data-tdel="${t.id}">🗑</button>`:''}</div>`:''}</div>
       ${t.descricao?`<div class="it-body">${esc(t.descricao)}</div>`:''}
       ${t.andamento?`<div class="it-body" style="background:#f6f8fb;border-radius:6px;padding:6px 8px"><b>Andamento:</b> ${esc(t.andamento)}</div>`:''}
-      ${atd?tarefaAnexosHtml(t, anexosDe(t.id), nomeDe, owner):''}
+      ${tarefaAnexosHtml(t, anexosDe(t.id), nomeDe, owner)}
       ${owner?`<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
         ${t.status!=='a_fazer'?`<button class="btn btn-ghost btn-sm" data-tst="${t.id}|a_fazer">↩ A fazer</button>`:''}
         ${t.status!=='em_andamento'?`<button class="btn btn-ghost btn-sm" data-tst="${t.id}|em_andamento">▶ Em andamento</button>`:''}
@@ -1577,6 +1577,10 @@ async function atdGerarTarefa(c){
        <div class="fg"><label>Data de entrega *</label><input type="date" id="ta_prazo" min="${hojeISO()}"></div>
        <div class="fg"><label>Prioridade</label><select id="ta_prio">${Object.entries(TAREFA_PRIOR).map(([k,v])=>`<option value="${k}" ${k==='media'?'selected':''}>${v}</option>`).join('')}</select></div>
      </div>
+     <div class="fg"><label>Arquivos para a equipe</label>
+       <div id="ta_arqs" style="display:flex;flex-direction:column;gap:5px"></div>
+       <div><button type="button" class="btn btn-ghost btn-sm" id="ta_anexar">📎 Anexar arquivo</button></div>
+       <div class="card-sub" style="font-size:12px">Ficam na tarefa para quem for fazer. Não são enviados ao cliente.</div></div>
      <div class="card-sub" id="ta_quem"></div>
    </div></div>
    <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-primary btn-sm" id="ta_save">${c?'Gerar tarefa':'Enviar tarefa'}</button></div>`);
@@ -1597,6 +1601,16 @@ async function atdGerarTarefa(c){
     quem();
   };
   $('#ta_dep').onchange=pessoas; $('#ta_resp').onchange=quem; pessoas();
+  let arqs=[];
+  const mostrarArqs=()=>{
+    $('#ta_arqs').innerHTML=arqs.map((f,i)=>`<div style="display:flex;align-items:center;gap:7px;font-size:13px"><span style="overflow-wrap:anywhere">📎 ${esc(f.name)}</span><button type="button" class="icon-btn" data-i="${i}" title="Tirar o arquivo">✕</button></div>`).join('');
+    $('#ta_arqs').querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{ arqs.splice(+b.dataset.i,1); mostrarArqs(); });
+  };
+  $('#ta_anexar').onclick=()=>tarefaEscolherArquivos(fs=>{
+    const grande=fs.filter(f=>f.size>TAREFA_ARQ_MAX);
+    if(grande.length) toast(`Limite de 10 MB por arquivo: ${grande.map(f=>f.name).join(', ')}`,'err');
+    arqs.push(...fs.filter(f=>f.size<=TAREFA_ARQ_MAX)); if($('#ta_arqs')) mostrarArqs();
+  });
   $('#ta_tit').focus();
   $('#ta_save').onclick=async ()=>{
     const p=resp(), titulo=$('#ta_tit').value.trim(), prazo=$('#ta_prazo').value, d=dep(), foi=outro();
@@ -1609,42 +1623,63 @@ async function atdGerarTarefa(c){
       prioridade:$('#ta_prio').value, encarregados:p?[p.id]:[], departamento:d, de_departamento:foi?origemDep:null,
       ...(c?{origem:'atendimento',contato_id:c.contato.id,conversa_id:c.id,cliente_nome:atdNomeContato(c)}:{}) }).select('id').single();
     if(error){ bt.disabled=false; return toast('Não consegui gerar: '+error.message,'err'); }
+    let falhou=0;
+    if(arqs.length){ bt.textContent='Anexando…'; falhou=await tarefaAnexar(data.id,arqs,true); }
     // Fica na conversa, só para a equipe: evita gerar a mesma tarefa duas vezes.
     // A que vai para outro departamento não mostra o assunto: grupo toda a equipe lê.
     if(c) await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
       corpo: foi ? `📌 ${state.profile.nome} enviou uma tarefa para o departamento ${DEPTS[d]}, com entrega em ${fmtDate(prazo)}.`
         : `📌 ${state.profile.nome} gerou a tarefa "${titulo}" para ${p?p.nome:'o departamento '+DEPTS[d]}, com entrega em ${fmtDate(prazo)}.`,
       status:'sistema',automatica:true});
-    closeModal(); toast(foi?'Tarefa enviada para '+DEPTS[d]:'Tarefa gerada','ok');
+    if(bt.isConnected) closeModal();
+    if(falhou) toast('A tarefa foi gerada, mas faltou arquivo. Anexe de novo na aba Tarefas.','err');
+    else toast(foi?'Tarefa enviada para '+DEPTS[d]:'Tarefa gerada','ok');
     const avisar=(p?[p]:(profs||[]).filter(x=>x.departamento===d)).map(x=>x.id).filter(x=>x!==state.profile.id);
     if(avisar.length) notificarTarefaNova(data.id,avisar,false);
     if(c) atdAtualizar(); else render();
   };
 }
 
-function tarefaAnexosHtml(t, anexos, nomeDe, pode){
-  const falta=anexos.some(a=>!a.enviado_em);
+const TAREFA_ARQ_MAX=10*1024*1024;
+/* Dois tipos de arquivo na tarefa: o de apoio é só da equipe (quem enviou a
+   tarefa também anexa); o documento é o que sai para o cliente. Ficam separados
+   na tela para ninguém mandar o errado, e o envio só enxerga o documento. */
+function tarefaAnexosHtml(t, todos, nomeDe, pode){
+  const eu=state.profile.id, atd=t.origem==='atendimento';
+  const apoio=todos.filter(a=>a.apoio), docs=todos.filter(a=>!a.apoio), falta=docs.some(a=>!a.enviado_em);
+  const podeApoio=(atd||t.de_departamento) && (pode || t.created_by===eu) && t.status!=='concluida';
+  const linha=(a,extra)=>`<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px">
+      <button class="btn btn-ghost btn-sm" data-taabrir="${a.id}">📎 ${esc(a.nome)}</button>${extra}</div>`;
+  const tirar=a=>`<button class="icon-btn" data-tatirar="${a.id}" title="Tirar o arquivo">✕</button>`;
+  const rotulo=x=>`<div class="card-sub" style="font-size:12px;margin-top:3px">${x}</div>`;
+  if(!apoio.length && !docs.length && !podeApoio && !(atd&&pode)) return '';
   return `<div style="margin-top:8px;display:flex;flex-direction:column;gap:5px">
-    ${anexos.map(a=>`<div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:13px">
-      <button class="btn btn-ghost btn-sm" data-taabrir="${a.id}">📎 ${esc(a.nome)}</button>
-      ${a.enviado_em?`<span class="chip" style="background:#e6f4ea;color:#23703a">✓ Enviado ${fmtDateTime(a.enviado_em)}${a.enviado_por?' por '+esc(nomeDe(a.enviado_por)):''}</span>`
-        :`<span class="chip">ainda não enviado</span>${pode?`<button class="icon-btn" data-tatirar="${a.id}" title="Tirar o arquivo">✕</button>`:''}`}
-    </div>`).join('')}
-    ${pode?`<div style="display:flex;gap:6px;flex-wrap:wrap">
-      <button class="btn btn-ghost btn-sm" data-taanexar="${t.id}">📎 Anexar documento</button>
+    ${apoio.length?rotulo('Arquivos para a equipe (não vão ao cliente)'):''}
+    ${apoio.map(a=>linha(a,`${nomeDe(a.criado_por)?`<span class="card-sub" style="font-size:12px">de ${esc(nomeDe(a.criado_por))}</span>`:''}${a.criado_por===eu?tirar(a):''}`)).join('')}
+    ${docs.length?rotulo('Documentos para o cliente'):''}
+    ${docs.map(a=>linha(a, a.enviado_em?`<span class="chip" style="background:#e6f4ea;color:#23703a">✓ Enviado ${fmtDateTime(a.enviado_em)}${a.enviado_por?' por '+esc(nomeDe(a.enviado_por)):''}</span>`
+        :`<span class="chip">ainda não enviado</span>${pode?tirar(a):''}`)).join('')}
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      ${podeApoio?`<button class="btn btn-ghost btn-sm" data-taapoio="${t.id}">📎 Arquivo para a equipe</button>`:''}
+      ${atd&&pode?`<button class="btn btn-ghost btn-sm" data-taanexar="${t.id}">📎 Documento para o cliente</button>
       ${falta?`<button class="btn btn-gold btn-sm" data-taenviar="${t.id}">📤 Enviar ao cliente</button>`:''}
-      <button class="btn btn-ghost btn-sm" data-taconversa="${t.id}">💬 Abrir conversa</button>
-    </div>`:''}</div>`;
+      <button class="btn btn-ghost btn-sm" data-taconversa="${t.id}">💬 Abrir conversa</button>`:''}
+    </div></div>`;
+}
+function tarefaEscolherArquivos(fn){
+  const inp=el('input'); inp.type='file'; inp.multiple=true;
+  inp.accept='image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.xml';
+  inp.onchange=()=>fn([...inp.files]); inp.click();
 }
 function tarefaAnexosLigar(box, rows, anexos){
   const tarefa=id=>rows.find(t=>t.id===id), anexo=id=>anexos.find(a=>a.id===id);
   const cada=(nome,fn)=>box.querySelectorAll(`[data-${nome}]`).forEach(b=>b.onclick=()=>fn(b.dataset[nome],b));
-  cada('taanexar',(id,b)=>{
-    const inp=el('input'); inp.type='file'; inp.multiple=true;
-    inp.accept='image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.xml';
-    inp.onchange=async()=>{ b.disabled=true; b.textContent='Anexando…'; await tarefaAnexar(id,[...inp.files]); render(); };
-    inp.click();
+  const anexar=apoio=>(id,b)=>tarefaEscolherArquivos(async fs=>{
+    b.disabled=true; b.textContent='Anexando…';
+    if(!await tarefaAnexar(id,fs,apoio)) toast(apoio?'Arquivo anexado':'Documento anexado','ok');
+    render();
   });
+  cada('taanexar',anexar(false)); cada('taapoio',anexar(true));
   cada('taabrir',async id=>{
     // A aba abre já no clique: depois da espera, o celular bloquearia.
     const aba=window.open('','_blank');
@@ -1653,19 +1688,21 @@ function tarefaAnexosLigar(box, rows, anexos){
     if(aba) aba.location=data.signedUrl; else location.href=data.signedUrl;
   });
   cada('tatirar',id=>{ const a=anexo(id); delRow('tarefa_anexos',id,'Arquivo retirado',async()=>{ await sb.storage.from('tarefas-anexos').remove([a.caminho]); render(); }); });
-  cada('taenviar',id=>tarefaEnviarModal(tarefa(id), anexos.filter(a=>a.tarefa_id===id && !a.enviado_em)));
+  cada('taenviar',id=>tarefaEnviarModal(tarefa(id), anexos.filter(a=>a.tarefa_id===id && !a.apoio && !a.enviado_em)));
   cada('taconversa',id=>tarefaAbrirConversa(tarefa(id)));
 }
-async function tarefaAnexar(tarefaId, arqs){
+// Devolve quantos arquivos não entraram.
+async function tarefaAnexar(tarefaId, arqs, apoio){
+  let falhas=0; const erro=x=>{ falhas++; toast(x,'err'); };
   for(const f of arqs){
-    if(f.size>10*1024*1024){ toast(`${f.name} tem ${(f.size/1048576).toFixed(1)} MB e o limite é 10 MB`,'err'); continue; }
+    if(f.size>TAREFA_ARQ_MAX){ erro(`${f.name} tem ${(f.size/1048576).toFixed(1)} MB e o limite é 10 MB`); continue; }
     const caminho=`${tarefaId}/${Date.now()}-${f.name.normalize('NFD').replace(/[^A-Za-z0-9._-]/g,'').slice(-80)||'arquivo'}`;
     const {error}=await sb.storage.from('tarefas-anexos').upload(caminho,f,{contentType:f.type||'application/octet-stream'});
-    if(error){ toast(`Não anexei ${f.name}: ${error.message}`,'err'); continue; }
-    const {error:e2}=await sb.from('tarefa_anexos').insert({tarefa_id:tarefaId,nome:f.name.slice(-120),mime:f.type||'',caminho});
-    if(e2){ await sb.storage.from('tarefas-anexos').remove([caminho]); toast(`Não anexei ${f.name}: ${e2.message}`,'err'); }
-    else toast('Documento anexado','ok');
+    if(error){ erro(`Não anexei ${f.name}: ${error.message}`); continue; }
+    const {error:e2}=await sb.from('tarefa_anexos').insert({tarefa_id:tarefaId,nome:f.name.slice(-120),mime:f.type||'',caminho,apoio:!!apoio});
+    if(e2){ await sb.storage.from('tarefas-anexos').remove([caminho]); erro(`Não anexei ${f.name}: ${e2.message}`); }
   }
+  return falhas;
 }
 // Contato repetido pode ter sido unido a outro depois da tarefa: a conversa
 // acompanha a união, então é ela que diz qual é o contato de hoje.
@@ -4272,7 +4309,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v72';
+const APP_VERSAO='record-conecta-v73';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
