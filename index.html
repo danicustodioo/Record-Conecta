@@ -387,7 +387,9 @@ async function boot(){
   setupRealtime();
   await ensurePushSubscription();
   updateNotifBtn();
-  go('inicio');
+  // Depois de atualizar a versão, volta para a tela em que a pessoa estava.
+  const volta=sessionStorage.getItem('rc_volta'); sessionStorage.removeItem('rc_volta');
+  go(VIEW_META[volta]?volta:'inicio');
   $('#loading').classList.add('hidden');
 }
 
@@ -399,19 +401,39 @@ function setupRealtime(){
     if(state.channel) sb.removeChannel(state.channel);
     state.channel = sb.channel('rc-live')
       .on('postgres_changes',{event:'*',schema:'public'}, (ev)=>{
-        if(document.visibilityState!=='visible') return;
         // No Atendimento a tela nunca é refeita por evento: apagaria o que a
         // pessoa está digitando. Lá quem atualiza, por partes, é atdTempoReal.
         // E mensagem de cliente não muda nada nas outras telas.
         if(state.view==='atendimento' || ev.table==='mensagens' || ev.table==='conversas') return;
-        render();
+        telaMudou();
       })
       .subscribe();
   }catch(e){}
 }
-document.addEventListener('visibilitychange',()=>{ 
-  if(document.visibilityState!=='visible' || !state.profile) return;
-  if(state.view==='atendimento') atdAtualizar(); else render();
+// Só refaz a tela quando algo mudou de verdade, uma vez por rajada de
+// mudanças, e nunca enquanto a pessoa preenche um campo ou uma janela.
+const TELA={mudou:false,relogio:null,saiu:0};
+function preenchendo(){
+  if($('#modalBg')) return true;
+  const a=document.activeElement;
+  if(a && a.closest && a.closest('#content') && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+  return [...document.querySelectorAll('#content textarea')].some(t=>t.value!==t.defaultValue);
+}
+function telaMudou(){
+  TELA.mudou=true;
+  clearTimeout(TELA.relogio);
+  TELA.relogio=setTimeout(()=>{
+    if(!TELA.mudou || document.visibilityState!=='visible' || state.view==='atendimento') return;
+    if(preenchendo()) return telaMudou();
+    render();
+  },1500);
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState!=='visible'){ TELA.saiu=Date.now(); return; }
+  if(!state.profile) return;
+  if(state.view==='atendimento') return atdAtualizar();
+  // Aba parada por muito tempo pode ter perdido o aviso de mudança.
+  if(TELA.mudou || Date.now()-TELA.saiu>10*60*1000) telaMudou();
 });
 
 /* ============================================================
@@ -452,6 +474,7 @@ function closeSidebar(){ $('#sidebar').classList.remove('open'); const s=$('#scr
    RENDER ROUTER
 ============================================================ */
 async function render(){
+  TELA.mudou=false;
   const c=$('#content');
   const v=state.view;
   if(v==='inicio') return renderInicio(c);
@@ -3858,9 +3881,27 @@ window.closeModal=closeModal;
 /* ============================================================
    PWA — instalação e service worker
 ============================================================ */
+// A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
+// antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
+// se não houver nada em andamento; se houver, mostra um botão.
+const APP_VERSAO='record-conecta-v63';
+function versaoNova(){
+  const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
+  const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
+  if(!ocupada) return recarregar();
+  if($('#rc_versao')) return;
+  const b=el('button'); b.id='rc_versao'; b.className='btn btn-gold';
+  b.style.cssText='position:fixed;left:50%;transform:translateX(-50%);top:12px;z-index:9999';
+  b.textContent='Há uma versão nova do app. Toque para atualizar';
+  b.onclick=recarregar;
+  document.body.appendChild(b);
+}
 if ('serviceWorker' in navigator) {
-  // Sem recarregamento automático (evita loop). O HTML já vem sempre atualizado (no-store),
-  // e o service worker novo assume no próximo abrir do app.
+  navigator.serviceWorker.addEventListener('message', (e)=>{
+    if(!e.data || e.data.tipo!=='versao') return;
+    if(e.ports[0]) e.ports[0].postMessage('ok');
+    if(e.data.versao!==APP_VERSAO) versaoNova();
+  });
   window.addEventListener('load', async ()=>{
     try{
       const reg=await navigator.serviceWorker.register('./sw.js', { updateViaCache:'none' });
