@@ -1847,6 +1847,9 @@ function estStChip(s){ return `<span class="chip" style="${EST_STATUS_COR[s]||''
 function estFmt(d){ return d?fmtDate(d+'T00:00:00'):'—'; }
 function estHoras(n){ return (Math.round((Number(n)||0)*10)/10).toLocaleString('pt-BR'); }
 
+// Uma etapa pode ter várias pessoas responsáveis; responsavel_id guarda só a primeira (versões antigas do app).
+function etResp(t){ const a=Array.isArray(t.responsaveis)?t.responsaveis:[]; return a.length?a:(t.responsavel_id?[t.responsavel_id]:[]); }
+
 async function estCarregar(){
   const [es,et,mem,hor,prof,par] = await Promise.all([
     sb.from('estudos').select('*').order('created_at',{ascending:false}),
@@ -1909,7 +1912,7 @@ async function renderEstudos(c){
   let porResp='';
   if(isGer()){
     const linhas=D.profs.filter(p=>p.ativo!==false).map(p=>{
-      const abertas=etAbertas.filter(t=>t.responsavel_id===p.id);
+      const abertas=etAbertas.filter(t=>etResp(t).includes(p.id));
       const atr=abertas.filter(t=>estAtraso(t.data_alvo,null,fer)>0).length;
       const hm=D.horas.filter(h=>h.profile_id===p.id&&new Date(h.data+'T00:00:00')>=inicioMes).reduce((s,h)=>s+Number(h.horas),0);
       const nEst=new Set(D.membros.filter(m=>m.profile_id===p.id).map(m=>m.estudo_id)).size;
@@ -1946,7 +1949,7 @@ function renderEstudoDetalhe(c,e,D,fer){
   const mem=D.membros.filter(m=>m.estudo_id===e.id);
   const meuPapel=mem.find(m=>m.profile_id===state.profile.id)?.papel||null;
   const ger=isGer();
-  const podeEtapa=t=>ger||meuPapel==='lider'||(t.responsavel_id===state.profile.id&&['analista','revisor'].includes(meuPapel))||(t.numero===6&&meuPapel==='revisor');
+  const podeEtapa=t=>ger||meuPapel==='lider'||(etResp(t).includes(state.profile.id)&&['analista','revisor'].includes(meuPapel))||(t.numero===6&&meuPapel==='revisor');
   const podeDocs=ger||['lider','analista'].includes(meuPapel);
   const podeHoras=ger||['lider','analista','revisor'].includes(meuPapel);
   const tab=state.estTab||'etapas';
@@ -1994,7 +1997,7 @@ function renderEstudoDetalhe(c,e,D,fer){
       return `<div class="item" ${atr>0&&t.status!=='concluida'?'style="border-left:3px solid var(--danger);background:#fff6f4"':(t.status==='concluida'?'style="opacity:.8"':'')}>
         <div class="it-top"><div>
           <div class="it-title">${t.numero}. ${esc(p.nome||'')}</div>
-          <div class="it-meta">${estStChip(t.status)}<span>👤 ${t.responsavel_id?esc(nome(t.responsavel_id)):'sem responsável'}</span>
+          <div class="it-meta">${estStChip(t.status)}<span>👤 ${esc(etResp(t).map(nome).filter(n=>n!=='—').join(', '))||'sem responsável'}</span>
             <span>🗓 Alvo: ${estFmt(t.data_alvo)}</span>${t.concluida_em?`<span>✅ ${estFmt(t.concluida_em)}</span>`:''}
             ${atr>0?`<span class="chip pri-alta">${atr} dia(s) útil(eis) ${t.status==='concluida'?'após o alvo':'de atraso'}</span>`:''}</div>
           <div class="card-sub" style="margin-top:4px">Entregável: ${esc(p.entregavel||'')} · Para avançar: ${esc(p.criterio||'')}</div>
@@ -2136,13 +2139,20 @@ function etapaModal(t,D,mem,podeAtribuir){
   const p=D.params.find(x=>x.numero===t.numero)||{};
   const opts=mem.map(m=>D.profs.find(x=>x.id===m.profile_id)).filter(Boolean);
   if(isGer()) D.profs.filter(x=>x.is_gerencia&&!opts.some(o=>o.id===x.id)).forEach(x=>opts.push(x));
+  const marcados=etResp(t);
+  // Quem já responde pela etapa continua na lista mesmo se saiu da equipe: salvar não pode tirar ninguém em silêncio.
+  D.profs.filter(x=>marcados.includes(x.id)&&!opts.some(o=>o.id===x.id)).forEach(x=>opts.push(x));
+  const papelDe=o=>{ const m=mem.find(x=>x.profile_id===o.id); return m?EST_PAPEIS[m.papel]:(o.is_gerencia?'Gerência':'fora da equipe'); };
+  const checks=opts.map(o=>`<label style="display:flex;align-items:center;gap:8px;padding:8px;border-bottom:1px solid var(--line);cursor:pointer"><input type="checkbox" class="t_resp_cb" style="width:auto;flex:none;margin:0" value="${o.id}" ${marcados.includes(o.id)?'checked':''}><span>${esc(o.nome)} <span class="card-sub">· ${papelDe(o)}</span></span></label>`).join('');
   openModal(`<div class="modal-h"><h3>Etapa ${t.numero} · ${esc(p.nome||'')}</h3></div><div class="modal-b"><div class="form-grid">
     <div class="card-sub">Entregável: ${esc(p.entregavel||'')}<br>Para avançar: ${esc(p.criterio||'')}</div>
     <div class="form-grid two">
       <div class="fg"><label>Status</label><select id="t_st">${Object.entries(EST_STATUS).map(([k,v])=>`<option value="${k}" ${t.status===k?'selected':''}>${v}</option>`).join('')}</select></div>
       <div class="fg"><label>Concluída em</label><input type="date" id="t_conc" value="${t.concluida_em||''}"></div>
     </div>
-    ${podeAtribuir?`<div class="fg"><label>Responsável</label><select id="t_resp"><option value="">— sem responsável —</option>${opts.map(o=>`<option value="${o.id}" ${t.responsavel_id===o.id?'selected':''}>${esc(o.nome)}</option>`).join('')}</select><div class="card-sub">Só aparecem pessoas da equipe do estudo.</div></div>`:''}
+    ${podeAtribuir?`<div class="fg"><label>Responsáveis <span style="color:#888;font-weight:400">(pode marcar mais de um)</span></label>
+      <div style="max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:#fff">${checks||'<div class="card-sub" style="padding:8px">Ninguém na equipe deste estudo ainda.</div>'}</div>
+      <div class="card-sub">Só aparecem pessoas da equipe do estudo. A conclusão da etapa vale para todos os marcados.</div></div>`:''}
     ${isGer()?`<div class="fg"><label>Data-alvo</label><input type="date" id="t_alvo" value="${t.data_alvo||''}"><div class="card-sub">Ajuste manual: será recalculada se a complexidade ou o início do estudo mudarem.</div></div>`:''}
     <div class="fg"><label>Pendências</label><textarea id="t_pend" placeholder="ex.: falta o relatório de entradas com CNPJ">${esc(t.pendencias||'')}</textarea></div>
     <div class="fg"><label>Link do entregável</label><input id="t_link" value="${esc(t.entregavel_link||'')}" placeholder="https://"></div>
@@ -2152,7 +2162,7 @@ function etapaModal(t,D,mem,podeAtribuir){
     const rec={status:$('#t_st').value,concluida_em:$('#t_conc').value||null,pendencias:$('#t_pend').value.trim(),entregavel_link:$('#t_link').value.trim()};
     if(rec.status==='concluida'&&!rec.concluida_em) rec.concluida_em=estIso(estHoje());
     if(rec.status!=='concluida') rec.concluida_em=null;
-    if(podeAtribuir) rec.responsavel_id=$('#t_resp').value||null;
+    if(podeAtribuir) rec.responsaveis=[...document.querySelectorAll('.t_resp_cb')].filter(x=>x.checked).map(x=>x.value);
     if(isGer()&&$('#t_alvo')) rec.data_alvo=$('#t_alvo').value||null;
     const {data,error}=await sb.from('estudo_etapas').update(rec).eq('id',t.id).select('id');
     if(error) return toast(error.message,'err');
@@ -4309,7 +4319,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v73';
+const APP_VERSAO='record-conecta-v74';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
