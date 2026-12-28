@@ -1,7 +1,7 @@
 /* Record Conecta — Service Worker (PWA)
    Cacheia a "casca" do app para abrir rápido/offline.
    Os dados (Supabase, Google, fontes) sempre vão pela rede. */
-const CACHE = 'record-conecta-v62';
+const CACHE = 'record-conecta-v63';
 const SHELL = [
   './',
   './index.html',
@@ -21,12 +21,28 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
-  );
+  e.waitUntil((async () => {
+    const velhos = (await caches.keys()).filter((k) => k !== CACHE);
+    await Promise.all(velhos.map((k) => caches.delete(k)));
+    await self.clients.claim();
+    if (!velhos.length) return; // primeira instalação: a tela já é a atual
+    const abas = await self.clients.matchAll({ type: 'window' });
+    await Promise.all(abas.map(avisarVersao));
+  })());
 });
+
+// Tela que sabe responder decide sozinha a hora de atualizar. A que não
+// responde é de antes da v63 e ficaria no código antigo até ser fechada.
+function avisarVersao(aba) {
+  return new Promise((fim) => {
+    const canal = new MessageChannel();
+    // Não espera o navigate: a página nova só carrega depois que a ativação
+    // termina, e esperar por ela aqui travaria as duas.
+    const prazo = setTimeout(() => { aba.navigate(aba.url).catch(() => {}); fim(); }, 3000);
+    canal.port1.onmessage = () => { clearTimeout(prazo); fim(); };
+    aba.postMessage({ tipo: 'versao', versao: CACHE }, [canal.port2]);
+  });
+}
 
 self.addEventListener('fetch', (e) => {
   const req = e.request;
