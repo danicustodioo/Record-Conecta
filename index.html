@@ -252,6 +252,13 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
 .atd-citar{background:none;border:0;cursor:pointer;color:inherit;opacity:.55;font-size:13px;
   padding:0 0 0 8px}
 .atd-citar:hover{opacity:1}
+.atd-reacoes{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
+.atd-reacoes span{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--card)}
+#atd_emojis{position:fixed;z-index:60;display:grid;grid-template-columns:repeat(6,40px);gap:2px;padding:8px;
+  border-radius:12px;border:1px solid var(--line);background:var(--card);box-shadow:0 8px 28px rgba(0,0,0,.28)}
+#atd_emojis button{height:40px;font-size:22px;line-height:1;background:none;border:0;border-radius:8px;cursor:pointer}
+#atd_emojis button:hover,#atd_emojis button:focus-visible{background:rgba(128,128,128,.2)}
+#atd_emojis button[aria-pressed=true]{background:rgba(31,111,74,.3)}
 .atd-apagada{background:transparent;border-style:dashed;opacity:.7}
 .atd-citando{display:flex;align-items:center;gap:8px;justify-content:space-between;
   border-left:3px solid var(--gold,#b8903f);padding:6px 8px;margin-top:10px;font-size:13px;
@@ -2560,7 +2567,7 @@ async function atdAbrir(id){
   }
 
   const {data:crus,error} = await sb.from('mensagens')
-    .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,apagada_em,apagada_por,wa_message_id,legenda_wa_message_id,importada_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
+    .select('id,conversa_id,direcao,tipo,corpo,autor_id,automatica,remetente_nome,criado_em,status,midia_nome,midia_mime,midia_caminho,editada_em,apagada_pelo_cliente_em,apagada_em,apagada_por,reacoes,wa_message_id,legenda_wa_message_id,importada_em,responde_a_id,responde_a:mensagens!responde_a_id(corpo,midia_nome)')
     .in('conversa_id',idsConversa)
     .order('criado_em',{ascending:false}).limit(ATD.limiteMsgs);
   if(passou()) return;
@@ -2655,8 +2662,10 @@ async function atdAbrir(id){
         ? `<button class="atd-citar" data-apagar="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">🗑</button>` : '';
       const editar = atdPodeEditar(m)
         ? `<button class="atd-citar" data-editar="${m.id}" title="Editar mensagem" aria-label="Editar mensagem">✏️</button>` : '';
+      const reagir = atdPodeReagir(m,c)
+        ? `<button class="atd-citar" data-reagir="${m.id}" title="Reagir com emoji" aria-label="Reagir com emoji">🙂</button>` : '';
       return divisor+`<div class="atd-b ${classe}${m.apagada_em?' atd-apagada':''}">${autor?`<div class="au">${autor}</div>`:''}${cit}${m.apagada_em&&texto?`<s>${texto}</s>`:texto}${anexo}
-        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${m.apagada_em?'':atdEntrega(m)}${citar}${editar}${apagar}</div></div>`;
+        <div class="qd">${atdHora(m.criado_em)}${extras.length?' · '+extras.join(' · '):''}${m.apagada_em?'':atdEntrega(m)}${reagir}${citar}${editar}${apagar}</div>${atdReacoes(m)}</div>`;
     }).join(''); })()}`;
   const compHtml=`${encerrada
       ? `<div class="it-body" style="text-align:center;opacity:.8">Conversa encerrada${c.encerrada_em?' em '+fmtDateTime(c.encerrada_em):''}. Somente leitura — ${atendo?'reabra':'comece um atendimento'} para responder.</div>`
@@ -2753,6 +2762,10 @@ async function atdAbrir(id){
   });
   alvo.querySelectorAll('[data-editar]').forEach(b=>b.onclick=()=>{
     const m=(msgs||[]).find(x=>x.id===b.dataset.editar); if(m) atdEditar(m);
+  });
+  alvo.querySelectorAll('[data-reagir]').forEach(b=>b.onclick=e=>{
+    e.stopPropagation();
+    const m=(msgs||[]).find(x=>x.id===b.dataset.reagir); if(m) atdEscolherEmoji(m,b);
   });
   alvo.querySelectorAll('[data-versoes]').forEach(b=>b.onclick=()=>atdVersoes(b.dataset.versoes));
   // Só quem atende (ou qualquer um, enquanto está na fila) dá a conversa por
@@ -2867,6 +2880,65 @@ async function atdApagar(m,btn){
   }catch(err){
     toast('Não consegui apagar: '+err.message,'err');
   }finally{ btn.disabled=false; }
+}
+
+/* A reação chega ao cliente: vale a regra de quem responde. O servidor confere. */
+function atdPodeReagir(m,c){
+  return !!m.wa_message_id && !m.importada_em && !m.apagada_em && !m.apagada_pelo_cliente_em && m.tipo!=='call'
+    && atdPodeAtender(c) && (!c.atendente_id || c.status==='encerrada' || c.atendente_id===state.profile.id || isGer());
+}
+
+/* "👍 Ana, Cliente": junta quem usou o mesmo emoji. */
+function atdReacoes(m){
+  const por={};
+  Object.entries(m.reacoes||{}).forEach(([quem,r])=>{
+    const nome = quem==='record' ? (r.nome||'pelo celular') : (quem==='cliente' ? 'Cliente' : (r.nome||'Participante'));
+    (por[r.emoji]=por[r.emoji]||[]).push(nome);
+  });
+  const l=Object.entries(por);
+  return l.length ? `<div class="atd-reacoes">${l.map(([e,n])=>`<span>${esc(e)} ${esc(n.join(', '))}</span>`).join('')}</div>` : '';
+}
+
+const ATD_EMOJIS=['👍','❤️','😂','😮','😢','🙏','👏','🎉','✅','👀','😊','😉','🤝','👌','💪','🙌','🔥','💚'];
+
+/* Fica fora da conversa porque ela é refeita a cada mensagem nova. */
+function atdEscolherEmoji(m,btn){
+  const velho=$('#atd_emojis');
+  if(velho){ velho._fechar(); if(velho.dataset.msg===m.id) return; }
+  const semVs=e=>(e||'').replace(/\uFE0F/g,'');
+  const atual=semVs(m.reacoes && m.reacoes.record && m.reacoes.record.emoji);
+  const lista = !atual || ATD_EMOJIS.some(e=>semVs(e)===atual) ? ATD_EMOJIS : [m.reacoes.record.emoji,...ATD_EMOJIS];
+  const cx=document.createElement('div');
+  cx.id='atd_emojis'; cx.dataset.msg=m.id; cx.setAttribute('role','group'); cx.setAttribute('aria-label','Escolher reação');
+  cx.innerHTML=lista.map(e=>{ const meu=semVs(e)===atual;
+    return `<button aria-pressed="${meu}" title="${meu?'Tirar a reação':'Reagir'}">${esc(e)}</button>`; }).join('');
+  document.body.appendChild(cx);
+  const r=btn.getBoundingClientRect();
+  cx.style.left=Math.max(8,Math.min(r.left,innerWidth-cx.offsetWidth-8))+'px';
+  cx.style.top=(r.top>cx.offsetHeight+12 ? r.top-cx.offsetHeight-6 : Math.min(r.bottom+6,innerHeight-cx.offsetHeight-8))+'px';
+  const fora=e=>{ if(!cx.contains(e.target)) cx._fechar(); };
+  const tecla=e=>{ if(e.key==='Escape') cx._fechar(); };
+  cx._fechar=()=>{ cx.remove(); document.removeEventListener('click',fora); document.removeEventListener('keydown',tecla); document.removeEventListener('scroll',fora,true); };
+  document.addEventListener('click',fora); document.addEventListener('keydown',tecla); document.addEventListener('scroll',fora,true);
+  [...cx.children].forEach((b,i)=>b.onclick=()=>{ cx._fechar(); atdReagir(m, semVs(lista[i])===atual ? '' : lista[i]); });
+}
+
+async function atdReagir(m,emoji){
+  if(ATD.reagindo) return;
+  ATD.reagindo=true;
+  try{
+    const {data:{session}} = await sb.auth.getSession();
+    const r=await fetch(SUPABASE_URL+'/functions/v1/atendimento/reagir',{
+      method:'POST',
+      headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+      body:JSON.stringify({mensagem_id:m.id,emoji})
+    });
+    const resp=await r.json();
+    if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
+    await atdCarregar();
+  }catch(err){
+    toast('Não consegui reagir: '+err.message,'err');
+  }finally{ ATD.reagindo=false; }
 }
 
 /* Só o autor edita, porque a mensagem sai assinada com o nome dele. O WhatsApp
@@ -4428,7 +4500,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v78';
+const APP_VERSAO='record-conecta-v79';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
