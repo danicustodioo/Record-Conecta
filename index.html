@@ -2053,7 +2053,7 @@ async function atdCarregar(){
   const abertaAntes = ATD.abertaId && ATD.convs.some(c=>c.id===ATD.abertaId);
   const {data,error} = await sb.from('conversas')
     .select('id,setor_id,atendente_id,status,nao_lidas,ultima_mensagem_em,ultima_mensagem_resumo,'
-          + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,'
+          + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,sugestao_setor_id,sugestao_palavra,'
           + 'contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)')
     .neq('status','encerrada')
     .order('ultima_mensagem_em',{ascending:false}).limit(200);
@@ -2091,7 +2091,7 @@ async function atdCarregar(){
     const hoje=new Date(); hoje.setHours(0,0,0,0);
     const {data:enc} = await sb.from('conversas')
       .select('id,setor_id,atendente_id,status,nao_lidas,ultima_mensagem_em,ultima_mensagem_resumo,'
-            + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,'
+            + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,sugestao_setor_id,sugestao_palavra,'
             + 'contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)')
       .eq('status','encerrada').gte('encerrada_em',hoje.toISOString())
       .order('encerrada_em',{ascending:false}).limit(60);
@@ -2166,6 +2166,7 @@ function atdLista(){
         if(c.status!=='encerrada') marcas.push(c.atendente_id
           ? `<span class="chip">${esc(ATD.nomes[c.atendente_id]||'em atendimento')}</span>`
           : '<span class="chip pri-alta">sem atendente</span>');
+        if(c.sugestao_setor_id) marcas.push('<span class="chip pri-alta">assunto de outro setor?</span>');
         if(c.verificar_setor) marcas.push('<span class="chip pri-alta">verificar setor</span>');
         if(c.nao_lidas>0) marcas.push(`<span class="chip pri-alta">${c.nao_lidas} nova(s)</span>`);
         // Quanto o cliente está esperando, em minutos de expediente: mensagem
@@ -2188,6 +2189,27 @@ function atdLista(){
   alvo.querySelectorAll('[data-c]').forEach(d=>d.onclick=()=>{ ATD.limiteMsgs=300; atdAbrir(d.dataset.c); });
 }
 
+// O cliente falou de assunto de outro setor: o sistema só sugere, quem decide é
+// quem atende. "Manter aqui" cala esse assunto até o fim do atendimento.
+function atdSugestao(c){
+  const pode = c.status!=='encerrada' && (!c.atendente_id || c.atendente_id===state.profile.id || isGer());
+  if(!c.sugestao_setor_id || !pode) return '';
+  const nome=esc(atdNomeSetor(c.sugestao_setor_id));
+  return `<div class="it-body" style="background:#fdf4e3;color:#8a6400;border-radius:10px;padding:9px 12px;margin:8px 0;font-size:13px">
+    Este assunto parece ser do setor <b>${nome}</b>${c.sugestao_palavra?` (“${esc(c.sugestao_palavra)}”)`:''}. Só a equipe vê este aviso.
+    <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:7px">
+      <button class="btn btn-gold btn-sm" data-a="sug_sim">Transferir para ${nome}</button>
+      <button class="btn btn-ghost btn-sm" data-a="sug_nao">Manter aqui</button>
+    </div></div>`;
+}
+async function atdTransferir(c,setorId,porSugestao){
+  const {data:nome,error}=await sb.rpc('transferir_conversa',{_conversa_id:c.id,_setor_id:setorId,_por_sugestao:porSugestao});
+  if(error) return toast('Não consegui transferir: '+error.message,'err');
+  toast('Transferida para '+nome,'ok');
+  // Quem não é do setor de destino deixa de ver a conversa: volta para a lista.
+  if(!isGer() && !ATD.meus.includes(setorId)) ATD.abertaId=null;
+  return atdCarregar();
+}
 async function atdAbrir(id){
   ATD.abertaId=id;
   // Outra abertura pode começar enquanto esta espera o banco: só a última
@@ -2203,7 +2225,7 @@ async function atdAbrir(id){
   if(!c){
     const {data} = await sb.from('conversas')
       .select('id,setor_id,atendente_id,status,nao_lidas,ultima_mensagem_em,ultima_mensagem_resumo,'
-            + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,'
+            + 'origem_roteamento,palavra_chave,roteamento_motivo,roteamento_confianca,verificar_setor,sugestao_setor_id,sugestao_palavra,'
             + 'encerrada_em,contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)')
       .eq('id',id).maybeSingle();
     c = data || null;
@@ -2336,10 +2358,11 @@ async function atdAbrir(id){
   const mesma = !!cartao && cartao.dataset.conversa===id;
   if(!mesma){
     alvo.innerHTML=`<div class="card" id="atd_cartao" data-conversa="${id}">
-      <div id="atd_cab"></div><div class="atd-msgs" id="atd_msgs"></div><div id="atd_comp"></div></div>`;
+      <div id="atd_cab"></div><div class="atd-msgs" id="atd_msgs"></div><div id="atd_sug"></div><div id="atd_comp"></div></div>`;
     cartao=$('#atd_cartao');
   }
   $('#atd_cab').innerHTML=cabHtml;
+  $('#atd_sug').innerHTML=atdSugestao(c);
 
   const cx=$('#atd_msgs');
   let novasMidias=[];
@@ -2456,6 +2479,13 @@ async function atdAcao(acao,c){
     toast('Conversa encerrada','ok'); ATD.abertaId=null; return atdCarregar();
   }
 
+  if(acao==='sug_sim') return atdTransferir(c,c.sugestao_setor_id,true);
+  if(acao==='sug_nao'){
+    const {error}=await sb.rpc('manter_no_setor',{_conversa_id:c.id});
+    if(error) return toast('Não consegui guardar: '+error.message,'err');
+    return atdCarregar();
+  }
+
   if(acao==='transferir'){
     const destinos=ATD.setores.filter(s=>!s.padrao && s.id!==c.setor_id);
     const nomes=destinos.map((s,i)=>`${i+1}) ${s.nome}`).join('\n');
@@ -2463,18 +2493,7 @@ async function atdAcao(acao,c){
     const i=parseInt(escolha,10);
     if(!i || i<1 || i>destinos.length) return;
     const destino=destinos[i-1];
-
-    const {error:e1}=await sb.from('transferencias').insert({
-      conversa_id:c.id, de_setor_id:c.setor_id, para_setor_id:destino.id,
-      por_user_id:state.profile.id, motivo:'transferida pelo atendimento'});
-    if(e1) return toast('Não consegui registrar a transferência: '+e1.message,'err');
-    const {error:e2}=await sb.from('conversas')
-      .update({setor_id:destino.id,atendente_id:null,assumida_em:null,status:'fila'}).eq('id',c.id);
-    if(e2) return toast('Transferência registrada, mas a conversa não mudou de setor: '+e2.message,'err');
-    await sb.from('mensagens').insert({conversa_id:c.id,direcao:'sistema',tipo:'text',
-      corpo:`Transferida para ${destino.nome} por ${state.profile.nome}.`,status:'sistema',automatica:true});
-    toast('Transferida para '+destino.nome,'ok');
-    return atdCarregar();
+    return atdTransferir(c,destino.id,false);
   }
 }
 
