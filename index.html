@@ -268,7 +268,7 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
   font-size:12px;white-space:pre-wrap}
 .atd-citar{background:none;border:0;cursor:pointer;color:inherit;opacity:.55;font-size:13px;
   padding:0 0 0 8px}
-.atd-citar:hover{opacity:1}
+.atd-citar:hover,.atd-editavel{opacity:1}
 .atd-reacoes{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px}
 .atd-reacoes span{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);background:var(--card)}
 #atd_emojis{position:fixed;z-index:60;display:grid;grid-template-columns:repeat(6,40px);gap:2px;padding:8px;
@@ -2697,8 +2697,9 @@ async function atdAbrir(id){
         ? `<button class="atd-citar" data-citar="${m.id}" title="Responder citando">↩</button>` : '';
       const apagar = atdPodeApagar(m,c)
         ? `<button class="atd-citar" data-apagar="${m.id}" title="Apagar mensagem" aria-label="Apagar mensagem">🗑</button>` : '';
-      const editar = atdPodeEditar(m)
-        ? `<button class="atd-citar" data-editar="${m.id}" title="Editar mensagem" aria-label="Editar mensagem">✏️</button>` : '';
+      const naoEdita = atdMostraEditar(m) ? atdMotivoNaoEditar(m) : '';
+      const editar = atdMostraEditar(m)
+        ? `<button class="atd-citar${naoEdita?'':' atd-editavel'}" data-editar="${m.id}" title="${esc(naoEdita||'Editar mensagem')}" aria-label="Editar mensagem">✏️${naoEdita?'':' Editar'}</button>` : '';
       const reagir = atdPodeReagir(m,c)
         ? `<button class="atd-citar" data-reagir="${m.id}" title="Reagir com emoji" aria-label="Reagir com emoji">🙂</button>` : '';
       return divisor+`<div class="atd-b ${classe}${m.apagada_em?' atd-apagada':''}">${autor?`<div class="au">${autor}</div>`:''}${cit}${m.apagada_em&&texto?`<s>${texto}</s>`:texto}${anexo}
@@ -2987,20 +2988,27 @@ async function atdReagir(m,emoji){
   }finally{ ATD.reagindo=false; }
 }
 
+/* O lápis aparece em toda mensagem de texto nossa. Quando não dá para editar, o
+   clique diz o motivo: escondido, parecia que o botão não existia. */
+function atdMostraEditar(m){
+  return m.direcao==='saida' && m.tipo==='text' && !m.apagada_em && !!m.wa_message_id && !m.importada_em;
+}
+
 /* Só o autor edita, porque a mensagem sai assinada com o nome dele. O WhatsApp
-   aceita até 15 minutos; o lápis fica à vista por um dia para que, passado o
-   prazo, a pessoa saiba o motivo em vez de procurar o botão. */
+   aceita até 15 minutos. O servidor confere de novo. */
 const ATD_PRAZO_EDITAR=15*60*1000;
-function atdPodeEditar(m){
-  return m.direcao==='saida' && m.tipo==='text' && !m.automatica && m.autor_id===state.profile.id
-    && !m.apagada_em && !!m.wa_message_id && !m.importada_em
-    && Date.now()-new Date(m.criado_em).getTime() < 24*60*60*1000;
+function atdMotivoNaoEditar(m){
+  if(m.automatica) return 'Mensagem automática não dá para editar.';
+  if(!m.autor_id) return 'Esta mensagem saiu pelo celular. Edite pelo próprio WhatsApp, até 15 minutos depois do envio.';
+  if(m.autor_id!==state.profile.id) return 'Só quem enviou a mensagem pode editar.';
+  if(Date.now()-new Date(m.criado_em).getTime() > ATD_PRAZO_EDITAR)
+    return 'Já passaram 15 minutos do envio e o WhatsApp não deixa mais editar. Você ainda pode apagar e enviar de novo.';
+  return '';
 }
 
 function atdEditar(m){
-  const venceu=()=>Date.now()-new Date(m.criado_em).getTime() > ATD_PRAZO_EDITAR;
-  const aviso='Já passaram 15 minutos do envio e o WhatsApp não deixa mais editar. Você ainda pode apagar e enviar de novo.';
-  if(venceu()) return toast(aviso,'err');
+  const motivo=atdMotivoNaoEditar(m);
+  if(motivo) return toast(motivo,'err');
   openModal(`<div class="modal-h"><h3>✏️ Editar mensagem</h3></div>
     <div class="modal-b"><div class="card-sub" style="margin-bottom:12px">O texto muda no WhatsApp do cliente, com a marca "editada". O original fica guardado.</div>
       <div class="fg"><textarea id="ae_txt" rows="5" maxlength="4000" aria-label="Texto da mensagem">${esc(m.corpo||'')}</textarea></div></div>
@@ -3011,7 +3019,7 @@ function atdEditar(m){
     const texto=cx.value.trim();
     if(!texto) return toast('Escreva o texto da mensagem','err');
     if(texto===(m.corpo||'').trim()) return closeModal();
-    if(venceu()) return toast(aviso,'err');
+    const tarde=atdMotivoNaoEditar(m); if(tarde) return toast(tarde,'err');
     ok.disabled=true;
     try{
       const {data:{session}} = await sb.auth.getSession();
@@ -4754,7 +4762,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v82';
+const APP_VERSAO='record-conecta-v83';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
