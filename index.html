@@ -246,6 +246,23 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
 .atd-out{align-self:flex-end;background:rgba(31,111,74,.14)}
 .atd-sys{align-self:center;max-width:92%;text-align:center;font-size:12.5px;opacity:.75;
   border-style:dashed;background:transparent}
+.av-pastas{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.av-pasta{border:1px solid var(--line);background:#fff;border-radius:10px;padding:9px 13px;font-size:13.5px;font-weight:600;color:var(--navy)}
+.av-pasta.on{background:var(--navy);border-color:var(--navy);color:#fff}
+.av-pasta small{font-weight:500;opacity:.7;margin-left:4px}
+.av-grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(138px,1fr));gap:12px}
+.av-cartao{border:1px solid var(--line);border-radius:12px;background:#fff;overflow:hidden;display:flex;flex-direction:column}
+.av-capa{position:relative;display:block;width:100%;aspect-ratio:4/5;background:var(--navy);color:#fff;padding:0;overflow:hidden}
+.av-capa img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
+.av-capa i{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.65);border-radius:6px;padding:2px 7px;font-size:11.5px;font-style:normal}
+.av-info{padding:11px 12px;display:flex;flex-direction:column;gap:7px;flex:1}
+.av-info .it-title{font-weight:600;color:var(--navy);font-size:14px;line-height:1.3}
+.av-info .card-sub{font-size:12.5px;line-height:1.4;flex:1}
+.av-acoes{display:flex;gap:6px;flex-wrap:wrap}
+.av-linha{display:flex;gap:11px;align-items:center;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:8px}
+.av-linha:hover,.av-linha:focus-visible{border-color:var(--gold)}
+.av-linha .av-mini{width:46px;height:58px;border-radius:7px;background:var(--navy);object-fit:cover;object-position:top;flex:none}
+.av-video{width:100%;max-height:52vh;background:#000;border-radius:10px;display:block}
 .atd-caixa{display:flex;gap:8px;align-items:flex-end;margin-top:10px}
 .atd-cit{border-left:3px solid currentColor;opacity:.7;padding:2px 0 2px 8px;margin-bottom:5px;
   font-size:12px;white-space:pre-wrap}
@@ -276,6 +293,13 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
 @media (max-width:760px){ .atd-quadro{grid-template-columns:repeat(4,minmax(170px,1fr))} }
 .atd-caixa textarea{flex:1;resize:none;min-height:44px;max-height:140px;padding:10px 12px;
   border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit}
+/* No celular os botões ocupariam a linha toda: o texto fica em cima, inteiro. */
+@media(max-width:760px){
+  .atd-caixa{flex-wrap:wrap}
+  .atd-caixa textarea{flex:1 0 100%;order:-1}
+  .atd-caixa .btn{padding:11px 13px}
+  .atd-caixa .btn-gold{margin-left:auto}
+}
 </style>
 </head>
 <body>
@@ -313,6 +337,7 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
       <button class="nav-item" data-view="tarefas"><span class="ic">✔</span> Tarefas</button>
       <button class="nav-item" data-view="estudos"><span class="ic">⧗</span> Estudos 2027</button>
       <button class="nav-item" data-view="atendimento"><span class="ic">💬</span> Atendimento<span class="av-n hidden" data-avisos></span></button>
+      <button class="nav-item" data-view="avatar"><span class="ic">🎬</span> Avatar</button>
       <div class="nav-sec">Pessoal</div>
       <button class="nav-item" data-view="agenda"><span class="ic">🗓</span> Minha Agenda</button>
       <button class="nav-item" data-view="setor"><span class="ic">◐</span> <span id="nav-setor-label">Meu Setor</span></button>
@@ -482,6 +507,7 @@ const VIEW_META = {
   setor:['Meu Setor','Sua performance, exigências e feedbacks'],
   agenda:['Minha Agenda','Sua Google Agenda integrada — visível só para você'],
   atendimento:['Atendimento','Conversas de WhatsApp do escritório, por setor'],
+  avatar:['Avatar','Vídeos do Rê para enviar ao cliente, por departamento'],
   gerencia:['Painel de Gerência','Plano estratégico e gestão da equipe'],
 };
 function go(view){
@@ -519,6 +545,7 @@ async function render(){
   if(v==='setor') return renderSetor(c);
   if(v==='agenda') return renderAgenda(c);
   if(v==='atendimento') return renderAtendimento(c);
+  if(v==='avatar') return renderAvatar(c);
   if(v==='gerencia') return renderGerencia(c);
 }
 
@@ -2688,6 +2715,7 @@ async function atdAbrir(id){
              accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.xml">
            <button class="btn btn-ghost" id="atd_clipe" title="Enviar arquivo">📎</button>
            <button class="btn btn-ghost" id="atd_rap" title="Respostas prontas">⚡</button>
+           <button class="btn btn-ghost" id="atd_avatar" title="Enviar vídeo do avatar" aria-label="Enviar vídeo do avatar">🎬</button>
            <button class="btn btn-ghost" id="atd_mic" title="Gravar áudio">🎤</button>
            <textarea id="atd_txt" rows="1" placeholder="Escreva a resposta…"></textarea>
            <button class="btn btn-gold" id="atd_env">Enviar</button></div>`
@@ -2759,6 +2787,7 @@ async function atdAbrir(id){
     $('#atd_clipe').onclick=()=>$('#atd_arq').click();
     $('#atd_arq').onchange=e=>{ const f=e.target.files[0]; if(f) atdAnexar(f); e.target.value=''; };
     $('#atd_rap').onclick=()=>atdRapidas(c);
+    $('#atd_avatar').onclick=()=>avatarEscolher(c);
     $('#atd_mic').onclick=()=>atdGravar(c);
     const dc=$('#atd_descitar'); if(dc) dc.onclick=()=>{ ATD.citando=null; atdAbrir(id); };
   }
@@ -3037,6 +3066,22 @@ async function atdEnviar(){
   }finally{ btn.disabled=false; }
 }
 
+async function atdPostarAnexo(idConversa, arq, nome, mime, legenda){
+  const dados = await new Promise((ok,err)=>{
+    const r=new FileReader(); r.onload=()=>ok(r.result); r.onerror=()=>err(new Error('não consegui ler o arquivo'));
+    r.readAsDataURL(arq);
+  });
+  const {data:{session}} = await sb.auth.getSession();
+  const r = await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar-anexo',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
+    body:JSON.stringify({conversa_id:idConversa,nome,mime,dados,legenda})
+  });
+  const resp=await r.json();
+  if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
+  return resp;
+}
+
 /* Envia arquivo: guia, boleto, holerite, balancete, foto de documento.
    O texto que estiver escrito na caixa vai como legenda. */
 async function atdAnexar(arq){
@@ -3049,18 +3094,7 @@ async function atdAnexar(arq){
   const idConversa=ATD.abertaId;
   clipe.disabled=true; clipe.textContent='…';
   try{
-    const dados = await new Promise((ok,err)=>{
-      const r=new FileReader(); r.onload=()=>ok(r.result); r.onerror=()=>err(new Error('não consegui ler o arquivo'));
-      r.readAsDataURL(arq);
-    });
-    const {data:{session}} = await sb.auth.getSession();
-    const r = await fetch(SUPABASE_URL+'/functions/v1/atendimento/enviar-anexo',{
-      method:'POST',
-      headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token},
-      body:JSON.stringify({conversa_id:idConversa,nome:arq.name,mime:arq.type,dados,legenda})
-    });
-    const resp=await r.json();
-    if(!r.ok) throw new Error(resp && resp.erro ? resp.erro : ('erro '+r.status));
+    const resp=await atdPostarAnexo(idConversa,arq,arq.name,arq.type,legenda);
     if(txt){ txt.value=''; txt.style.height='auto'; delete ATD.rascunhos[idConversa]; }
     toast(resp.observacao?'Modo observação: registrado, NÃO enviado':'Arquivo enviado','ok');
     await atdCarregar();
@@ -4062,6 +4096,208 @@ function atdTempoReal(){
 }
 
 /* ============================================================
+   AVATAR (vídeos do Rê, por departamento)
+   Toda a equipe vê e envia. Quem inclui, troca e retira é o próprio
+   departamento, e a gerência em qualquer um; o banco garante a regra.
+============================================================ */
+const AV_BALDE='avatar-videos', AV_MAX=10*1024*1024;
+const AV_PASTAS={paralegal:'Paralegal',fiscal:'Fiscal',pessoal:'Departamento Pessoal',contabil:'Contábil',gerencia:'Gerência',todos:'Todos os setores'};
+const AV={pasta:'',busca:'',lista:[],capas:{}};
+function avPode(dep){ return isGer() || dep===state.profile.departamento; }
+function avTempo(s){ return s?`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`:''; }
+function avNome(v){ return v.titulo.normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^A-Za-z0-9 ._-]/g,'').trim().slice(0,80)+'.mp4'; }
+async function avCarregar(){
+  const {data,error}=await sb.from('avatar_videos').select('*').order('titulo');
+  if(error) throw error;
+  AV.lista=data||[];
+  const falta=AV.lista.filter(v=>v.capa && !AV.capas[v.capa]).map(v=>v.capa);
+  if(falta.length){
+    // Capa é só enfeite: sem ela o vídeo continua disponível.
+    const {data:urls}=await sb.storage.from(AV_BALDE).createSignedUrls(falta,8*3600);
+    (urls||[]).forEach(u=>{ if(u.signedUrl) AV.capas[u.path]=u.signedUrl; });
+  }
+}
+function avFiltrar(pasta,busca){
+  const q=normName(busca);
+  // Com busca, procura em todas as pastas: quem procura nem sempre sabe de quem é o vídeo.
+  return AV.lista.filter(v=>q ? normName(v.titulo+' '+v.quando+' '+AV_PASTAS[v.departamento]).includes(q) : (!pasta||v.departamento===pasta));
+}
+function avPastasHtml(pasta){
+  const n=k=>AV.lista.filter(v=>v.departamento===k).length;
+  return `<div class="av-pastas"><button class="av-pasta ${pasta?'':'on'}" data-pasta="">Todos<small>${AV.lista.length}</small></button>${
+    Object.entries(AV_PASTAS).filter(([k])=>n(k)||!['gerencia','todos'].includes(k))
+      .map(([k,v])=>`<button class="av-pasta ${k===pasta?'on':''}" data-pasta="${k}">📁 ${v}<small>${n(k)}</small></button>`).join('')}</div>`;
+}
+async function renderAvatar(c){
+  loadingCard(c);
+  try{ await avCarregar(); }
+  catch(e){ if(state.view==='avatar') c.innerHTML=`<div class="card">${emptyBox('Não consegui abrir os vídeos: '+e.message,'⚠️')}</div>`; return; }
+  if(state.view!=='avatar') return;
+  c.innerHTML=`<div class="card">
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:14px">
+      <div class="card-sub" style="flex:1;min-width:220px">Para enviar, abra a conversa do cliente no Atendimento e toque em 🎬.</div>
+      <button class="btn btn-gold btn-sm" id="av_novo">+ Incluir vídeo</button></div>
+    <div class="fg" style="margin-bottom:14px"><input id="av_busca" type="search" aria-label="Procurar vídeo" placeholder="Procurar: assinar, folha, admissão…" value="${esc(AV.busca)}"></div>
+    <div id="av_corpo"></div></div>`;
+  $('#av_novo').onclick=()=>avEditar(null);
+  $('#av_busca').oninput=e=>{ AV.busca=e.target.value; avDesenhar(); };
+  avDesenhar();
+}
+function avDesenhar(){
+  const cx=$('#av_corpo'); if(!cx) return;
+  const vs=avFiltrar(AV.pasta,AV.busca);
+  cx.innerHTML=avPastasHtml(AV.busca.trim()?'':AV.pasta)+(vs.length?`<div class="av-grade">${vs.map(v=>`<div class="av-cartao">
+      <button class="av-capa" data-ver="${v.id}" aria-label="Assistir ${esc(v.titulo)}">${AV.capas[v.capa]?`<img src="${esc(AV.capas[v.capa])}" alt="" loading="lazy">`:'🎬'}<i>▶ ${avTempo(v.duracao)}</i></button>
+      <div class="av-info"><div><span class="chip dep-${v.departamento}">${AV_PASTAS[v.departamento]}</span></div>
+        <div class="it-title">${esc(v.titulo)}</div><div class="card-sub">${esc(v.quando)}</div>
+        <div class="av-acoes"><button class="btn btn-ghost btn-sm" data-ver="${v.id}">Assistir</button>${avPode(v.departamento)?`<button class="btn btn-ghost btn-sm" data-ed="${v.id}">Editar</button>`:''}</div>
+      </div></div>`).join('')}</div>`:emptyBox(AV.busca.trim()?'Nenhum vídeo com essas palavras.':'Nenhum vídeo nesta pasta ainda.','🎬'));
+  const v=id=>AV.lista.find(x=>x.id===id);
+  cx.querySelectorAll('[data-pasta]').forEach(b=>b.onclick=()=>{ AV.pasta=b.dataset.pasta; AV.busca=''; $('#av_busca').value=''; avDesenhar(); });
+  cx.querySelectorAll('[data-ver]').forEach(b=>b.onclick=()=>avVer(v(b.dataset.ver)));
+  cx.querySelectorAll('[data-ed]').forEach(b=>b.onclick=()=>avEditar(v(b.dataset.ed)));
+}
+async function avUrl(v,baixar){
+  const {data,error}=await sb.storage.from(AV_BALDE).createSignedUrl(v.caminho,3600,baixar?{download:avNome(v)}:undefined);
+  if(error) throw error;
+  return data.signedUrl;
+}
+async function avTocar(v){
+  try{ const u=await avUrl(v), t=$('#av_play'); if(t && t.dataset.v===v.id) t.src=u; }
+  catch(e){ toast('Não consegui abrir o vídeo: '+e.message,'err'); }
+}
+function avPlayer(v){ return `<video id="av_play" data-v="${v.id}" class="av-video" controls playsinline preload="metadata" ${AV.capas[v.capa]?`poster="${esc(AV.capas[v.capa])}"`:''}></video>`; }
+function avVer(v){
+  openModal(`<div class="modal-h"><h3>${esc(v.titulo)}</h3></div>
+    <div class="modal-b">${avPlayer(v)}${v.quando?`<div class="it-body" style="margin-top:12px;font-size:13.5px">${esc(v.quando)}</div>`:''}</div>
+    <div class="modal-f"><button class="btn btn-ghost btn-sm" id="av_baixar">⬇ Baixar</button><button class="btn btn-primary btn-sm" style="width:auto" onclick="closeModal()">Fechar</button></div>`);
+  $('#av_baixar').onclick=async()=>{ try{ location.href=await avUrl(v,true); }catch(e){ toast('Não consegui baixar: '+e.message,'err'); } };
+  avTocar(v);
+}
+/* Lê duração e tira a capa no próprio navegador. Vídeo que o navegador não abre
+   também não abriria no WhatsApp do cliente: por isso a falha impede incluir. */
+function avLer(arq){
+  return new Promise((ok,err)=>{
+    const u=URL.createObjectURL(arq), t=document.createElement('video');
+    const fim=(f,x)=>{ clearTimeout(prazo); URL.revokeObjectURL(u); f(x); };
+    const prazo=setTimeout(()=>fim(err,new Error('não consegui ler este vídeo')),20000);
+    t.muted=true; t.playsInline=true; t.preload='auto';
+    t.onerror=()=>fim(err,new Error('este arquivo não abre como vídeo. Use MP4'));
+    t.onloadeddata=()=>{ t.currentTime=Math.min(1,(t.duration||0)/2); };
+    t.onseeked=()=>{
+      const k=document.createElement('canvas'); k.width=360; k.height=Math.round(360*t.videoHeight/(t.videoWidth||1))||450;
+      k.getContext('2d').drawImage(t,0,0,k.width,k.height);
+      const duracao=Math.round(t.duration)||0;
+      k.toBlob(capa=>fim(ok,{duracao,capa}),'image/jpeg',.8);
+    };
+    t.src=u;
+  });
+}
+function avEditar(v){
+  const deps=Object.entries(AV_PASTAS).filter(([k])=>avPode(k));
+  const dep=v?v.departamento:(AV.pasta&&avPode(AV.pasta)?AV.pasta:deps[0][0]);
+  openModal(`<div class="modal-h"><h3>${v?'Editar vídeo':'Incluir vídeo'}</h3></div>
+   <div class="modal-b"><div class="form-grid">
+     <div class="fg"><label for="ae_arq">${v?'Trocar o vídeo (opcional)':'Vídeo *'}</label><input type="file" id="ae_arq" accept="video/mp4,.mp4">
+       <div class="card-sub" style="font-size:12px;margin-top:5px">MP4 de até 10 MB, que é o limite do envio pelo Atendimento.</div></div>
+     <div class="fg"><label for="ae_tit">Nome *</label><input id="ae_tit" maxlength="120" placeholder="Ex.: Como emitir a nota de serviço" value="${esc(v?v.titulo:'')}"></div>
+     <div class="fg"><label for="ae_dep">Pasta *</label><select id="ae_dep">${deps.map(([k,n])=>`<option value="${k}" ${k===dep?'selected':''}>${n}</option>`).join('')}</select></div>
+     <div class="fg"><label for="ae_qdo">Quando usar</label><textarea id="ae_qdo" maxlength="300" placeholder="Só a equipe vê. Ajuda a encontrar na busca.">${esc(v?v.quando:'')}</textarea></div>
+     <div class="fg"><label for="ae_msg">Mensagem que vai com o vídeo</label><textarea id="ae_msg" maxlength="1000" placeholder="Dá para mudar antes de cada envio.">${esc(v?v.mensagem:'')}</textarea></div>
+   </div></div>
+   <div class="modal-f">${v?'<button class="btn btn-danger btn-sm" id="ae_del" style="margin-right:auto">Retirar</button>':''}<button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-gold btn-sm" id="ae_ok">Salvar</button></div>`);
+  const bt=$('#ae_ok');
+  $('#ae_arq').onchange=e=>{ const f=e.target.files[0]; if(f && !$('#ae_tit').value.trim()) $('#ae_tit').value=f.name.replace(/\.[^.]+$/,'').slice(0,120); };
+  bt.onclick=async()=>{
+    const f=$('#ae_arq').files[0], titulo=$('#ae_tit').value.trim(), departamento=$('#ae_dep').value;
+    if(!v && !f) return toast('Escolha o vídeo.','err');
+    if(!titulo) return toast('Dê um nome ao vídeo.','err');
+    if(f && f.type!=='video/mp4') return toast('Use um vídeo em MP4: é o formato que abre no WhatsApp do cliente.','err');
+    if(f && f.size>AV_MAX) return toast(`O vídeo tem ${(f.size/1048576).toFixed(1)} MB e o limite é 10 MB.`,'err');
+    const rec={titulo,departamento,quando:$('#ae_qdo').value.trim(),mensagem:$('#ae_msg').value.trim()};
+    bt.disabled=true; bt.textContent='Salvando…';
+    const novos=[];
+    try{
+      if(f){
+        const {duracao,capa}=await avLer(f);
+        const base=`${departamento}/${crypto.randomUUID()}`;
+        const subir=async(nome,corpo,tipo)=>{ const {error}=await sb.storage.from(AV_BALDE).upload(nome,corpo,{contentType:tipo}); if(error) throw error; novos.push(nome); return nome; };
+        rec.caminho=await subir(base+'.mp4',f,'video/mp4');
+        rec.capa=capa?await subir(base+'.jpg',capa,'image/jpeg'):null;
+        rec.tamanho=f.size; rec.duracao=duracao;
+      }
+      // select(): sem permissão o banco não acusa erro, só não muda linha nenhuma.
+      const q=v?sb.from('avatar_videos').update({...rec,atualizado_em:new Date().toISOString()}).eq('id',v.id):sb.from('avatar_videos').insert(rec);
+      const {data,error}=await q.select('id');
+      if(error) throw error;
+      if(!(data||[]).length) throw new Error('você não pode mudar este vídeo');
+    }catch(e){
+      if(novos.length) await sb.storage.from(AV_BALDE).remove(novos);
+      bt.disabled=false; bt.textContent='Salvar';
+      return toast('Não salvei: '+e.message,'err');
+    }
+    if(v && rec.caminho) await sb.storage.from(AV_BALDE).remove([v.caminho,v.capa].filter(Boolean));
+    closeModal(); toast(v?'Vídeo atualizado':'Vídeo incluído','ok');
+    if(state.view==='avatar') render();
+  };
+  if(v) $('#ae_del').onclick=async()=>{
+    if(!confirm(`Retirar "${v.titulo}" do app? Quem já recebeu continua com o vídeo.`)) return;
+    const {data,error}=await sb.from('avatar_videos').delete().eq('id',v.id).select('id');
+    if(error || !(data||[]).length) return toast('Não retirei: '+(error?error.message:'você não pode mudar este vídeo'),'err');
+    await sb.storage.from(AV_BALDE).remove([v.caminho,v.capa].filter(Boolean));
+    closeModal(); toast('Vídeo retirado','ok'); if(state.view==='avatar') render();
+  };
+}
+/* Dentro da conversa: abre na pasta do setor, escolhe, confere e envia. */
+async function avatarEscolher(c){
+  try{ await avCarregar(); }catch(e){ return toast('Não consegui abrir os vídeos: '+e.message,'err'); }
+  if(ATD.abertaId!==c.id) return;
+  const daConversa=DEP_DO_SETOR[atdNomeSetor(c.setor_id)]||'';
+  let pasta=AV.lista.some(v=>v.departamento===daConversa)?daConversa:'';
+  openModal(`<div class="modal-h"><h3>🎬 Enviar vídeo</h3></div>
+    <div class="modal-b"><div class="fg" style="margin-bottom:12px"><input id="ax_busca" type="search" aria-label="Procurar vídeo" placeholder="Procurar: assinar, folha, admissão…"></div><div id="ax_lista"></div></div>
+    <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button></div>`);
+  const desenhar=()=>{
+    const busca=$('#ax_busca').value, vs=avFiltrar(pasta,busca), cx=$('#ax_lista');
+    cx.innerHTML=avPastasHtml(busca.trim()?'':pasta)+(vs.length?vs.map(v=>`<button class="av-linha" data-v="${v.id}">${AV.capas[v.capa]?`<img class="av-mini" src="${esc(AV.capas[v.capa])}" alt="">`:'<span class="av-mini"></span>'}
+      <span><b style="color:var(--navy);font-size:14px">${esc(v.titulo)}</b><br><span class="card-sub" style="font-size:12.5px">${esc(v.quando)}${v.duracao?` · ${avTempo(v.duracao)}`:''}</span></span></button>`).join(''):emptyBox('Nenhum vídeo aqui ainda.','🎬'));
+    cx.querySelectorAll('[data-pasta]').forEach(b=>b.onclick=()=>{ pasta=b.dataset.pasta; $('#ax_busca').value=''; desenhar(); });
+    cx.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>avConfirmar(c,AV.lista.find(v=>v.id===b.dataset.v)));
+  };
+  $('#ax_busca').oninput=desenhar;
+  desenhar();
+}
+function avConfirmar(c,v){
+  openModal(`<div class="modal-h"><h3>${esc(v.titulo)}</h3></div>
+    <div class="modal-b"><div class="card-sub" style="margin-bottom:10px">Vai pelo WhatsApp da Record para <b>${esc(atdNomeContato(c))}</b>.${c.contato&&c.contato.eh_grupo?'<br>⚠️ É um grupo: todos os participantes recebem.':''}</div>
+      ${avPlayer(v)}<div class="fg" style="margin-top:12px"><label for="ac_msg">Mensagem</label><textarea id="ac_msg" maxlength="1000">${esc(v.mensagem)}</textarea></div></div>
+    <div class="modal-f"><button class="btn btn-ghost btn-sm" id="ac_volta">Voltar</button><button class="btn btn-gold btn-sm" id="ac_env">Enviar ao cliente</button></div>`);
+  avTocar(v);
+  $('#ac_volta').onclick=()=>avatarEscolher(c);
+  const bt=$('#ac_env');
+  bt.onclick=async()=>{
+    if(AV.enviando) return toast('Já há um vídeo sendo enviado.','err');
+    AV.enviando=true; bt.disabled=true; $('#ac_volta').disabled=true; bt.textContent='Enviando…';
+    const legenda=$('#ac_msg').value.trim();
+    try{
+      const {data,error}=await sb.storage.from(AV_BALDE).download(v.caminho);
+      if(error) throw new Error('não consegui ler o vídeo');
+      const resp=await atdPostarAnexo(c.id,data,avNome(v),'video/mp4',legenda);
+      toast(resp.observacao?'Modo observação: registrado, NÃO enviado':'Vídeo enviado','ok');
+      if(bt.isConnected) closeModal();
+      if(state.view==='atendimento') await atdCarregar();
+    }catch(err){
+      // Conexão que cai no meio não diz se chegou: manda conferir, não repetir.
+      const caiu=err instanceof TypeError;
+      const msg=caiu?'A conexão caiu durante o envio. Confira na conversa se o vídeo chegou antes de tentar de novo.':'O vídeo NÃO foi enviado: '+err.message;
+      if(!bt.isConnected) return toast(msg,'err');
+      $('#modalBg .modal-b').innerHTML=`<div class="it-body" style="background:#fdece9;color:var(--danger);border-radius:10px;padding:12px">⚠️ ${esc(msg)}</div>`;
+      $('#modalBg .modal-f').innerHTML='<button class="btn btn-primary btn-sm" onclick="closeModal()">Entendi</button>';
+    }finally{ AV.enviando=false; }
+  };
+}
+
+/* ============================================================
    GERÊNCIA
 ============================================================ */
 async function renderGerencia(c){
@@ -4518,7 +4754,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v81';
+const APP_VERSAO='record-conecta-v82';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
