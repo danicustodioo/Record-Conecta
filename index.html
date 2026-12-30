@@ -3731,16 +3731,17 @@ async function atdAgendadas(editarLote){
   let edita=null;
   if(editarLote){
     const {data:ls,error:e1} = await sb.from('mensagens_agendadas')
-      .select('lote_id,lote_nome,quando,texto,status,contato_id,contato:contatos(nome,nome_perfil,wa_id)')
+      .select('lote_id,lote_nome,quando,texto,status,contato_id,anexo_caminho,anexo_nome,anexo_mime,contato:contatos(nome,nome_perfil,wa_id)')
       .eq('lote_id',editarLote).neq('status','cancelada').limit(1000);
     if(e1) toast('Não consegui abrir para editar: '+e1.message,'err');
     else if(!ls.length || ls.some(l=>l.status!=='pendente')) toast('Este envio já começou a sair e não pode mais ser editado','err');
     else edita={id:editarLote, nome:ls[0].lote_nome||'', texto:ls[0].texto, quando:ls[0].quando,
+      anexo:ls[0].anexo_caminho?{caminho:ls[0].anexo_caminho,nome:ls[0].anexo_nome,mime:ls[0].anexo_mime||''}:null,
       quem:ls.map(l=>({id:l.contato_id, nome:(l.contato&&(l.contato.nome||l.contato.nome_perfil||l.contato.wa_id))||'Contato'}))};
   }
 
   const {data,error} = await sb.from('mensagens_agendadas')
-    .select('id,lote_id,lote_nome,quando,texto,status,erro,enviada_em,contato:contatos(nome,nome_perfil,wa_id)')
+    .select('id,lote_id,lote_nome,quando,texto,status,erro,enviada_em,anexo_nome,contato:contatos(nome,nome_perfil,wa_id)')
     .order('quando',{ascending:false}).limit(300);
   if(error){ alvo.innerHTML=`<div class="card"><h3>📅 Programadas</h3>${emptyBox('Não consegui ler: '+esc(error.message),'📅')}</div>`; return; }
 
@@ -3749,7 +3750,7 @@ async function atdAgendadas(editarLote){
   const lotes={};
   (data||[]).forEach(a=>{
     const L = lotes[a.lote_id] || (lotes[a.lote_id]={id:a.lote_id,nome:a.lote_nome,quando:a.quando,
-      texto:a.texto, pendente:0,enviada:0,falhou:0,cancelada:0,enviando:0,itens:[]});
+      texto:a.texto, anexo:a.anexo_nome, pendente:0,enviada:0,falhou:0,cancelada:0,enviando:0,itens:[]});
     L[a.status]=(L[a.status]||0)+1; L.itens.push(a);
   });
   const lista=Object.values(lotes).sort((a,b)=>b.quando.localeCompare(a.quando));
@@ -3762,6 +3763,9 @@ async function atdAgendadas(editarLote){
         Não abre conversa na caixa: a mensagem sai, fica registrada, e só vira atendimento se o cliente responder.</div>
       <textarea id="ag_txt" rows="3" placeholder="Oi @nome! Passando para lembrar do vencimento do honorário…"
         style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit"></textarea>
+      <input type="file" id="ag_arq" class="hidden"
+        accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.xml">
+      <div id="ag_anexo" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px"></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
         <input type="datetime-local" id="ag_quando"
           style="padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
@@ -3792,6 +3796,7 @@ async function atdAgendadas(editarLote){
           <div class="it-top"><div class="it-title">${esc(L.nome||'Sem nome')}</div>
             <span class="chip">${fmtDateTime(L.quando)}</span></div>
           <div class="it-body">${esc(L.texto.slice(0,140))}${L.texto.length>140?'…':''}</div>
+          ${L.anexo?`<div class="it-body">📎 ${esc(L.anexo)}</div>`:''}
           <div class="it-meta">${marcas.join('')}</div>
           ${falhas.length?`<div class="it-body" style="color:var(--err)">${falhas.slice(0,3).map(f=>
              esc((f.contato&&(f.contato.nome||f.contato.nome_perfil||f.contato.wa_id))||'')+': '+esc(f.erro||'')).join('<br>')}</div>`:''}
@@ -3801,6 +3806,37 @@ async function atdAgendadas(editarLote){
         </div>`;
       }).join(''):emptyBox('Nada programado ainda.','📅')}
     </div>`;
+
+  // ------- arquivo -------
+  // Um por envio, igual para todos. Só sobe ao programar: desistir não deixa
+  // arquivo de cliente solto no armazenamento.
+  let anexo=edita?edita.anexo:null;
+  const pintaAnexo=()=>{
+    $('#ag_anexo').innerHTML = anexo
+      ? `<span class="chip" style="max-width:100%;overflow-wrap:anywhere;white-space:normal">📎 ${esc(anexo.nome)}</span>
+         <button class="btn btn-ghost btn-sm" id="ag_clipe">Trocar</button>
+         <button class="btn btn-ghost btn-sm" id="ag_semanexo">Tirar arquivo</button>`
+      : `<button class="btn btn-ghost btn-sm" id="ag_clipe">📎 Anexar arquivo</button>
+         <span class="it-meta">Foto, PDF ou outro arquivo de até 10 MB. Todos recebem o mesmo.</span>`;
+    $('#ag_clipe').onclick=()=>$('#ag_arq').click();
+    if(anexo) $('#ag_semanexo').onclick=()=>{ anexo=null; pintaAnexo(); };
+  };
+  pintaAnexo();
+  $('#ag_arq').onchange=e=>{
+    const f=e.target.files[0]; e.target.value='';
+    if(!f) return;
+    if(!f.size) return toast('Este arquivo está vazio','err');
+    if(f.size>10*1024*1024) return toast(`O arquivo tem ${(f.size/1048576).toFixed(1)} MB e o limite é 10 MB`,'err');
+    anexo={arq:f,nome:f.name.slice(-120),mime:f.type||''}; pintaAnexo();
+  };
+  const subirAnexo=async()=>{
+    if(!anexo || anexo.caminho) return;
+    const limpo=anexo.nome.normalize('NFD').replace(/[^A-Za-z0-9._-]/g,'').slice(-80)||'arquivo';
+    const caminho=`programadas/${crypto.randomUUID()}/${limpo}`;
+    const {error}=await sb.storage.from('atendimento-midia').upload(caminho,anexo.arq,{contentType:anexo.mime||'application/octet-stream'});
+    if(error) throw error;
+    anexo={caminho,nome:anexo.nome,mime:anexo.mime};
+  };
 
   // ------- escolher quem recebe -------
   const escolhidos=edita?edita.quem.slice():[];
@@ -3873,23 +3909,29 @@ async function atdAgendadas(editarLote){
     if(!escolhidos.length) return toast('Escolha quem vai receber','');
     const q=new Date(quando);
     if(isNaN(q)||q.getTime()<Date.now()-60000) return toast('A hora já passou','');
+    const b=$('#ag_criar'), rotulo=b.textContent;
+    const parou=x=>{ b.disabled=false; b.textContent=rotulo; toast(x,'err'); };
+    b.disabled=true;
+    if(anexo && !anexo.caminho) b.textContent='Enviando o arquivo…';
+    try{ await subirAnexo(); }catch(e){ return parou('Nada foi programado, o arquivo não subiu: '+e.message); }
     if(edita){
       // Vai só o que mudou na lista de pessoas. O banco confere, na mesma
       // transação, que nada saiu: ninguém recebe em dobro nem versão antiga.
       const antes=edita.quem.map(x=>x.id), agora=escolhidos.map(x=>x.id);
-      const b=$('#ag_criar'); b.disabled=true;
-      const {data:n,error} = await sb.rpc('agendada_editar',{_lote:edita.id, _nome:$('#ag_nome').value.trim()||null,
+      const {data:n,error} = await sb.rpc('agendada_editar_com_anexo',{_lote:edita.id, _nome:$('#ag_nome').value.trim()||null,
         _texto:texto, _quando:q.toISOString(),
-        _incluir:agora.filter(x=>!antes.includes(x)), _tirar:antes.filter(x=>!agora.includes(x))});
-      if(error){ b.disabled=false; return toast('Não salvou: '+error.message,'err'); }
+        _incluir:agora.filter(x=>!antes.includes(x)), _tirar:antes.filter(x=>!agora.includes(x)),
+        _anexo_caminho:anexo?anexo.caminho:null, _anexo_nome:anexo?anexo.nome:null, _anexo_mime:anexo?anexo.mime:null});
+      if(error) return parou('Não salvou: '+error.message);
       toast(`Alterado. Vai para ${n} contato(s)`,'ok');
       return atdAgendadas();
     }
     const lote=crypto.randomUUID();
     const linhas=escolhidos.map(c=>({lote_id:lote, lote_nome:$('#ag_nome').value.trim()||null,
-      contato_id:c.id, quando:q.toISOString(), texto, criada_por:state.profile.id}));
+      contato_id:c.id, quando:q.toISOString(), texto, criada_por:state.profile.id,
+      anexo_caminho:anexo?anexo.caminho:null, anexo_nome:anexo?anexo.nome:null, anexo_mime:anexo?anexo.mime:null}));
     const {error} = await sb.from('mensagens_agendadas').insert(linhas);
-    if(error) return toast('Não programou: '+error.message,'err');
+    if(error) return parou('Não programou: '+error.message);
     toast(`Programado para ${escolhidos.length} contato(s)`,'');
     await atdAgendadas();
   };
@@ -4867,7 +4909,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v86';
+const APP_VERSAO='record-conecta-v87';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
