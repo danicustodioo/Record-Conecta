@@ -262,6 +262,17 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
 .av-linha{display:flex;gap:11px;align-items:center;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px;margin-bottom:8px}
 .av-linha:hover,.av-linha:focus-visible{border-color:var(--gold)}
 .av-linha .av-mini{width:46px;height:58px;border-radius:7px;background:var(--navy);object-fit:cover;object-position:top;flex:none}
+.bol-zap{background:#e4ddd3;border-radius:12px;padding:14px;margin-top:10px}
+.bol-zap div{background:#fff;border-radius:4px 12px 12px 12px;padding:11px 13px;font-size:14px;line-height:1.5;
+  white-space:pre-wrap;overflow-wrap:anywhere;color:#1f2c34;box-shadow:0 1px 1px rgba(0,0,0,.12)}
+.bol-aviso{background:#fdf4e3;color:#6d5000;border-radius:10px;padding:11px 14px;font-size:13.5px;line-height:1.45}
+.bol-erro{background:#fdece9;color:#a63a27;border-radius:10px;padding:11px 14px;font-size:13.5px;line-height:1.45;margin-top:10px}
+.bol-acoes{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+.bol-acoes .btn-gold{margin-left:auto}
+.bol-notas{margin-top:10px;font-size:13px;color:var(--muted)}
+.bol-notas summary{cursor:pointer;font-weight:600}
+.bol-notas div{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px;line-height:1.5}
+.btn:disabled{opacity:.5;cursor:not-allowed}
 .av-video{width:100%;max-height:52vh;background:#000;border-radius:10px;display:block}
 .atd-caixa{display:flex;gap:8px;align-items:flex-end;margin-top:10px}
 .atd-cit{border-left:3px solid currentColor;opacity:.7;padding:2px 0 2px 8px;margin-bottom:5px;
@@ -338,6 +349,7 @@ nav{flex:1;padding:12px 10px;overflow-y:auto}
       <button class="nav-item" data-view="estudos"><span class="ic">⧗</span> Estudos 2027</button>
       <button class="nav-item" data-view="atendimento"><span class="ic">💬</span> Atendimento<span class="av-n hidden" data-avisos></span></button>
       <button class="nav-item" data-view="avatar"><span class="ic">🎬</span> Avatar</button>
+      <button class="nav-item" data-view="boletim"><span class="ic">📣</span> Boletim</button>
       <div class="nav-sec">Pessoal</div>
       <button class="nav-item" data-view="agenda"><span class="ic">🗓</span> Minha Agenda</button>
       <button class="nav-item" data-view="setor"><span class="ic">◐</span> <span id="nav-setor-label">Meu Setor</span></button>
@@ -508,6 +520,7 @@ const VIEW_META = {
   agenda:['Minha Agenda','Sua Google Agenda integrada — visível só para você'],
   atendimento:['Atendimento','Conversas de WhatsApp do escritório, por setor'],
   avatar:['Avatar','Vídeos do Rê para enviar ao cliente, por departamento'],
+  boletim:['Boletim','Avisos para os clientes no canal do WhatsApp da Record'],
   gerencia:['Painel de Gerência','Plano estratégico e gestão da equipe'],
 };
 function go(view){
@@ -546,6 +559,7 @@ async function render(){
   if(v==='agenda') return renderAgenda(c);
   if(v==='atendimento') return renderAtendimento(c);
   if(v==='avatar') return renderAvatar(c);
+  if(v==='boletim') return renderBoletim(c);
   if(v==='gerencia') return renderGerencia(c);
 }
 
@@ -4450,6 +4464,135 @@ function avConfirmar(c,v){
       $('#modalBg .modal-f').innerHTML='<button class="btn btn-primary btn-sm" onclick="closeModal()">Entendi</button>';
     }finally{ AV.enviando=false; }
   };
+}
+
+/* ============================================================
+   BOLETIM (canal do WhatsApp)
+   A equipe escreve e ajusta; só a gerência publica. Quem publica é a edge
+   function publicar-boletim: a tela não consegue mudar o estado no banco.
+============================================================ */
+const BOL_CANAL='https://whatsapp.com/channel/0029Vb9qumyBvvsjJGh09L2E';
+const BOL_MAX=4000;
+const BOL={ligado:false};
+async function bolChamar(corpo){
+  const {data:{session}}=await sb.auth.getSession();
+  const r=await fetch(SUPABASE_URL+'/functions/v1/publicar-boletim',{method:'POST',
+    headers:{'Content-Type':'application/json','Authorization':'Bearer '+session.access_token,'apikey':SUPABASE_KEY},
+    body:JSON.stringify(corpo)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw Object.assign(new Error(d.erro||('erro '+r.status)),{conferir:!!d.conferir});
+  return d;
+}
+// Mostra como o WhatsApp mostra: *negrito*, _itálico_ e ~riscado~.
+function bolZap(t){
+  return esc(t)
+    .replace(/(^|[\s(>])\*(\S(?:[^*\n]*\S)?)\*(?=$|[\s.,;:!?)<])/gm,'$1<b>$2</b>')
+    .replace(/(^|[\s(>])_(\S(?:[^_\n]*\S)?)_(?=$|[\s.,;:!?)<])/gm,'$1<i>$2</i>')
+    .replace(/(^|[\s(>])~(\S(?:[^~\n]*\S)?)~(?=$|[\s.,;:!?)<])/gm,'$1<s>$2</s>');
+}
+// Uma reserva antiga em "publicando" é de um envio que morreu no meio.
+function bolEmDuvida(b){ return b.estado==='conferir' || (b.estado==='publicando' && Date.now()-new Date(b.reservado_em)>3*60*1000); }
+async function renderBoletim(c){
+  loadingCard(c);
+  const [r,est]=await Promise.all([
+    sb.from('boletins').select('*').order('criado_em',{ascending:false}).limit(60),
+    bolChamar({acao:'estado'}).catch(()=>null)]);
+  if(state.view!=='boletim') return;
+  if(r.error){ c.innerHTML=`<div class="card">${emptyBox('Não consegui abrir os boletins: '+r.error.message,'⚠️')}</div>`; return; }
+  BOL.ligado=!!(est&&est.ligado);
+  const todos=r.data||[], abertos=todos.filter(b=>b.estado!=='publicado');
+  const saiu=todos.filter(b=>b.estado==='publicado').sort((a,b)=>new Date(b.publicado_em)-new Date(a.publicado_em));
+  c.innerHTML=`${BOL.ligado?'':`<div class="bol-aviso" style="margin-bottom:14px">${est?'<b>O botão de publicar ainda está desligado.</b> Falta conectar o número que publica no canal. Até lá, dá para preparar os boletins aqui e copiar o texto.':'<b>Não consegui falar com o serviço de publicação.</b> Dá para preparar e copiar o texto. Para publicar, toque em atualizar e tente de novo.'}</div>`}
+   <div class="card" style="margin-bottom:16px">
+    <div class="section-head"><div><h3>Para aprovar</h3><div class="card-sub" style="margin:0">Toda a equipe pode escrever e ajustar. Quem publica é a gerência.</div></div>
+      <button class="btn btn-gold btn-sm" id="bol_novo">+ Novo boletim</button></div>
+    ${abertos.length?abertos.map(bolCartao).join(''):emptyBox('Nenhum boletim esperando aprovação.','📣')}</div>
+   <div class="card"><div class="section-head"><h3>Publicados</h3><a class="btn btn-ghost btn-sm" style="text-decoration:none" href="${BOL_CANAL}" target="_blank" rel="noopener">Abrir o canal</a></div>
+    ${saiu.length?saiu.map(bolCartao).join(''):emptyBox('Nada publicado por aqui ainda.')}</div>`;
+  $('#bol_novo').onclick=()=>bolEditar(null);
+  const b=e=>todos.find(x=>x.id===e.currentTarget.dataset.id);
+  const liga=(q,f)=>c.querySelectorAll(q).forEach(x=>x.onclick=e=>f(b(e)));
+  liga('[data-bed]',bolEditar); liga('[data-bcp]',bolCopiar); liga('[data-bpub]',bolAprovar); liga('[data-bdel]',bolDescartar);
+  liga('[data-bsim]',x=>bolConferido(x,true)); liga('[data-bnao]',x=>bolConferido(x,false));
+}
+function bolCartao(b){
+  const pub=b.estado==='publicado', duvida=bolEmDuvida(b), rasc=b.estado==='rascunho';
+  const chip=pub?'<span class="chip tp-positivo">Publicado</span>':duvida?'<span class="chip pri-alta">Conferir no canal</span>':rasc?'<span class="chip pri-media">Rascunho</span>':'<span class="chip">Publicando…</span>';
+  const id=`data-id="${b.id}"`, descarta=rasc&&(isGer()||b.criado_por===state.profile.id);
+  return `<div class="item"><div class="it-top"><div><div class="it-title">${esc(b.titulo)}</div>
+      <div class="it-meta"><span>${pub?'Publicado em '+fmtDateTime(b.publicado_em):(b.chave?'Preparado pela tarefa agendada em ':'Criado em ')+fmtDateTime(b.criado_em)}</span></div></div>${chip}</div>
+    <div class="bol-zap"><div>${bolZap(b.texto)}</div></div>
+    ${b.notas?`<details class="bol-notas"><summary>Fontes e pontos para conferir</summary><div>${esc(b.notas)}</div></details>`:''}
+    ${duvida?`<div class="bol-erro">O envio foi interrompido e não sei se este boletim saiu. <b>Abra o canal e confira.</b>${isGer()?'':' A gerência precisa responder.'}</div>`:b.erro&&rasc?`<div class="bol-erro">Não foi publicado. ${esc(b.erro)}</div>`:''}
+    <div class="bol-acoes">
+      ${duvida&&isGer()?`<button class="btn btn-ghost btn-sm" data-bsim ${id}>Saiu no canal</button><button class="btn btn-ghost btn-sm" data-bnao ${id}>Não saiu</button>`:''}
+      ${rasc?`<button class="btn btn-ghost btn-sm" data-bed ${id}>Editar</button>`:''}
+      <button class="btn btn-ghost btn-sm" data-bcp ${id}>Copiar texto</button>
+      ${descarta?`<button class="btn btn-danger btn-sm" data-bdel ${id}>Descartar</button>`:''}
+      ${rasc&&isGer()?`<button class="btn btn-gold btn-sm" data-bpub ${id} ${BOL.ligado?'':'disabled title="Falta conectar o número que publica no canal"'}>Aprovar e publicar</button>`:''}
+    </div></div>`;
+}
+async function bolCopiar(b){
+  try{ await navigator.clipboard.writeText(b.texto); toast('Texto copiado','ok'); }
+  catch(e){ toast('Não consegui copiar. Abra em Editar e copie de lá.','err'); }
+}
+function bolEditar(b){
+  openModal(`<div class="modal-h"><h3>${b?'Editar boletim':'Novo boletim'}</h3></div>
+   <div class="modal-b"><div class="form-grid">
+     <div class="fg"><label for="bo_tit">Título (só a equipe vê) *</label><input id="bo_tit" maxlength="160" placeholder="Ex.: Salário mínimo de 2027" value="${esc(b?b.titulo:'')}"></div>
+     <div class="fg"><label for="bo_txt">Texto que vai ao canal *</label><textarea id="bo_txt" maxlength="${BOL_MAX}" style="min-height:210px">${esc(b?b.texto:'')}</textarea>
+       <div class="card-sub" style="font-size:12px;margin:5px 0 0">*negrito* e _itálico_, como no WhatsApp. <span id="bo_n"></span></div></div>
+     <div class="fg"><label for="bo_not">Fontes e pontos para conferir (só a equipe vê)</label><textarea id="bo_not" maxlength="8000">${esc(b?b.notas:'')}</textarea></div>
+     <div><div class="card-sub" style="margin:0">Como o cliente vai ver</div><div class="bol-zap"><div id="bo_ver"></div></div></div>
+   </div></div>
+   <div class="modal-f"><button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button><button class="btn btn-gold btn-sm" id="bo_ok">Salvar</button></div>`);
+  // Tocar fora fecharia a janela e perderia o texto.
+  $('#modalBg').onclick=null;
+  const ver=()=>{ const t=$('#bo_txt').value; $('#bo_ver').innerHTML=bolZap(t)||'…'; $('#bo_n').textContent=`${t.length} de ${BOL_MAX} letras.`; };
+  $('#bo_txt').oninput=ver; ver();
+  const bt=$('#bo_ok');
+  bt.onclick=async()=>{
+    const rec={titulo:$('#bo_tit').value.trim(),texto:$('#bo_txt').value.trim(),notas:$('#bo_not').value.trim()};
+    if(!rec.titulo) return toast('Dê um título ao boletim.','err');
+    if(!rec.texto) return toast('Escreva o texto do boletim.','err');
+    bt.disabled=true; bt.textContent='Salvando…';
+    // Só salva por cima da versão que a pessoa abriu.
+    const q=b?sb.from('boletins').update(rec).eq('id',b.id).eq('atualizado_em',b.atualizado_em):sb.from('boletins').insert(rec);
+    const {data,error}=await q.select('id');
+    if(error || !(data||[]).length){
+      bt.disabled=false; bt.textContent='Salvar';
+      return toast('Não salvei: '+(error?error.message:'outra pessoa mudou este boletim. Copie o seu texto, feche e abra de novo.'),'err');
+    }
+    closeModal(); toast('Boletim salvo','ok'); if(state.view==='boletim') render();
+  };
+}
+function bolAprovar(b){
+  openModal(`<div class="modal-h"><h3>Aprovar e publicar</h3></div>
+    <div class="modal-b"><div class="card-sub" style="margin:0">Vai agora para <b>todos os seguidores</b> do canal da Record, exatamente assim:</div>
+      <div class="bol-zap"><div>${bolZap(b.texto)}</div></div></div>
+    <div class="modal-f"><button class="btn btn-ghost btn-sm" id="bp_nao">Voltar</button><button class="btn btn-gold btn-sm" id="bp_sim">Publicar no canal</button></div>`);
+  $('#bp_nao').onclick=closeModal;
+  const bt=$('#bp_sim');
+  bt.onclick=async()=>{
+    bt.disabled=true; $('#bp_nao').disabled=true; bt.textContent='Publicando…'; $('#modalBg').onclick=null;
+    try{ await bolChamar({acao:'publicar',id:b.id,texto:b.texto}); toast('Publicado no canal','ok'); }
+    catch(e){
+      // Sem resposta, não se sabe se saiu: a tela recarrega e mostra o estado do banco.
+      toast(e instanceof TypeError?'A conexão caiu. Confira aqui e no canal antes de tentar de novo.':e.message,'err');
+    }
+    closeModal(); if(state.view==='boletim') render();
+  };
+}
+async function bolConferido(b,saiu){
+  if(!confirm(saiu?'Confirma que este boletim aparece no canal?':'Confirma que este boletim NÃO aparece no canal? Ele volta a ser rascunho e pode ser publicado de novo.')) return;
+  try{ await bolChamar({acao:'conferido',id:b.id,saiu}); toast('Anotado','ok'); }catch(e){ toast(e.message,'err'); }
+  if(state.view==='boletim') render();
+}
+async function bolDescartar(b){
+  if(!confirm(`Descartar "${b.titulo}"? O texto não volta.`)) return;
+  const {data,error}=await sb.from('boletins').delete().eq('id',b.id).select('id');
+  if(error || !(data||[]).length) return toast('Não descartei: '+(error?error.message:'ele já mudou. Atualize a tela.'),'err');
+  toast('Boletim descartado','ok'); if(state.view==='boletim') render();
 }
 
 /* ============================================================
