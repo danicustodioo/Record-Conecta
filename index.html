@@ -2303,8 +2303,8 @@ function atdSetoresVisiveis(){
   return ATD.setores.filter(s=>s.padrao || ATD.meus.includes(s.id));
 }
 /* Grupo não tem dono: qualquer pessoa da equipe lê e responde, sem assumir
-   (Dani, 29/12/2026). Encerrar, transferir e dar por lido seguem com o setor,
-   para ninguém calar o aviso de quem cuida daquele grupo. */
+   (Dani, 29/12/2026). Encerrar e transferir seguem com o setor. O
+   aviso de mensagem nova vai para todos, e cada um tem a própria leitura. */
 const atdEhGrupo=c=>!!(c.contato && c.contato.eh_grupo);
 function atdDoSetor(c){
   return isGer() || c.atendente_id===state.profile.id || atdSetoresVisiveis().some(s=>s.id===c.setor_id);
@@ -2388,6 +2388,14 @@ async function atdAvisoTeste(){
   </div>`;
 }
 
+/* Em grupo cada pessoa tem a própria leitura: o "nova(s)" é o que ELA não viu. */
+async function atdLidosDosGrupos(convs){
+  if(!convs.some(atdEhGrupo)) return;
+  const {data,error}=await sb.rpc('grupos_nao_lidos');
+  if(error){ console.warn('grupos_nao_lidos', error.message); return; }
+  const n={}; (data||[]).forEach(x=>{ n[x.conversa_id]=x.nao_lidas; });
+  convs.forEach(c=>{ if(atdEhGrupo(c)) c.nao_lidas=n[c.id]||0; });
+}
 async function atdCarregar(){
   const abertaAntes = ATD.abertaId && ATD.convs.some(c=>c.id===ATD.abertaId);
   const {data,error} = await sb.from('conversas')
@@ -2404,6 +2412,7 @@ async function atdCarregar(){
   const {data:grupos,error:erroGrupos} = await sb.rpc('grupos_do_atendimento');
   if(erroGrupos) console.warn('grupos_do_atendimento', erroGrupos.message);
   else ATD.grupos = grupos||[];
+  await atdLidosDosGrupos(ATD.convs);
 
   // Espera do cliente, calculada no banco em minutos de expediente e já
   // restrita ao que esta pessoa enxerga.
@@ -2499,7 +2508,7 @@ function atdLista(){
       .sort((a,b)=>new Date(b.ultima_mensagem_em||0)-new Date(a.ultima_mensagem_em||0));
   }
   const parados=itens.length-abertas;
-  if(!itens.length){ alvo.innerHTML=`<div class="card">${emptyBox(ATD.setor==='grupos'?'Nenhum grupo do seu setor ainda.':'Nenhuma conversa aberta aqui.','💬')}</div>`; return; }
+  if(!itens.length){ alvo.innerHTML=`<div class="card">${emptyBox(ATD.setor==='grupos'?'Nenhum grupo ainda.':'Nenhuma conversa aberta aqui.','💬')}</div>`; return; }
 
   alvo.innerHTML=`<div class="card"><h3>${ATD.setor==='grupos'?'Grupos':'Conversas'}</h3><div class="card-sub">${abertas} aberta(s)${parados?` · ${parados} grupo(s) sem atendimento aberto`:''}</div>`
     + itens.map(c=>{
@@ -2571,6 +2580,7 @@ async function atdAbrir(id){
             + 'encerrada_em,contato:contatos(id,nome,nome_perfil,wa_id,eh_grupo)')
       .eq('id',id).maybeSingle();
     c = data || null;
+    if(c) await atdLidosDosGrupos([c]);
   }
   if(passou()) return;
   if(!c){ ATD.abertaId=null; return ATD.modo==='quadro'?atdQuadro():atdLista(); }
@@ -2812,7 +2822,14 @@ async function atdAbrir(id){
   alvo.querySelectorAll('[data-versoes]').forEach(b=>b.onclick=()=>atdVersoes(b.dataset.versoes));
   // Só quem atende (ou qualquer um, enquanto está na fila) dá a conversa por
   // lida. A gestão espiando a conversa de alguém não pode apagar o aviso dela.
-  if((c.nao_lidas||0)>0 && (grupoTodos ? atdDoSetor(c) : (souEu || (!c.atendente_id && atendo)))){
+  // Em grupo a leitura é de cada um: abrir não apaga o aviso dos colegas.
+  if(grupoTodos){
+    if((c.nao_lidas||0)>0){
+      const {error}=await sb.rpc('marcar_grupo_lido',{_conversa_id:id});
+      if(!error){ c.nao_lidas=0; avisosLogo(100); }
+    }
+  }
+  else if((c.nao_lidas||0)>0 && (souEu || (!c.atendente_id && atendo))){
     await sb.from('conversas').update({nao_lidas:0}).eq('id',id);
     c.nao_lidas=0;
   }
@@ -4767,7 +4784,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v84';
+const APP_VERSAO='record-conecta-v85';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
@@ -4877,7 +4894,7 @@ document.addEventListener('click',(e)=>{ if(e.target&&e.target.id==='notifBtn') 
    AVISOS DE CONVERSA NOVA (como no WhatsApp)
 
    Quem decide quais conversas chamam cada pessoa é o banco (meus_alertas):
-   a do setor dela que está na fila, a que ela atende e a Triagem. Aqui só se
+   a do setor dela que está na fila, a que ela atende, a Triagem e os grupos. Aqui só se
    mostra: contador, cartão no canto e som. Nada disto refaz a tela. Com o app
    fechado, o aviso chega pela função notificar-atendimento.
 ============================================================ */
