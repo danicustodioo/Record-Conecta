@@ -3274,9 +3274,13 @@ async function atdContatos(busca){
   const termo=(busca!==undefined?busca:(ATD.busca||'')).trim();
   ATD.busca=termo;
 
+  const etiquetas = await atdEtiquetas();
+  if(!etiquetas.some(e=>e.id===ATD.etq)) ATD.etq=null;
   let q = sb.from('contatos')
-    .select('id,nome,nome_perfil,wa_id,eh_grupo,cliente_id,cliente:clientes(nome)')
-    .order('nome',{nullsFirst:false}).limit(60);
+    .select('id,nome,nome_perfil,wa_id,eh_grupo,cliente_id,cliente:clientes(nome),marcas:contato_etiquetas(etiqueta_id)'
+      +(ATD.etq?',filtro:contato_etiquetas!inner(etiqueta_id)':''))
+    .order('nome',{nullsFirst:false}).limit(ATD.etq?1000:60);
+  if(ATD.etq) q = q.eq('filtro.etiqueta_id',ATD.etq);
   if(termo) q = q.or(`nome.ilike.%${termo}%,nome_perfil.ilike.%${termo}%,wa_id.ilike.%${termo}%`);
   const {data,error} = await q;
 
@@ -3295,8 +3299,13 @@ async function atdContatos(busca){
       <input id="atd_busca" placeholder="Procurar contato…" value="${esc(termo)}"
         style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;
                background:transparent;color:inherit;font:inherit;margin:10px 0">
+      ${etiquetas.length?`<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">${etiquetas.map(e=>
+        `<button class="btn btn-sm ${ATD.etq===e.id?'btn-gold':'btn-ghost'}" data-etq="${e.id}">🏷 ${esc(e.nome)} (${e.total})</button>`).join('')}</div>`:''}
       <div id="atd_lista_ct"></div>
     </div>`;
+  alvo.querySelectorAll('[data-etq]').forEach(b=>b.onclick=()=>{
+    ATD.etq = ATD.etq===b.dataset.etq ? null : b.dataset.etq; atdContatos();
+  });
 
   const lista=$('#atd_lista_ct');
   if(error){ lista.innerHTML=emptyBox('Não consegui ler os contatos: '+esc(error.message),'📒'); }
@@ -3309,16 +3318,19 @@ async function atdContatos(busca){
       if(ct.eh_grupo) marcas.push('<span class="chip">grupo</span>');
       else marcas.push(`<span class="chip">${esc(ct.wa_id)}</span>`);
       if(ct.cliente && ct.cliente.nome) marcas.push(`<span class="chip">${esc(ct.cliente.nome)}</span>`);
+      etiquetas.filter(e=>(ct.marcas||[]).some(m=>m.etiqueta_id===e.id))
+        .forEach(e=>marcas.push(`<span class="chip pri-media">🏷 ${esc(e.nome)}</span>`));
       return `<div class="item" data-pessoa="${ct.id}" style="cursor:pointer"><div class="it-top">
         <div><div class="it-title">${esc(nome)}</div>
         <div class="it-meta">${marcas.join('')}</div></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="btn btn-ghost btn-sm" data-ct="${ct.id}">Ver conversa</button>
+          <button class="btn btn-ghost btn-sm" data-marcar="${ct.id}" data-nome="${esc(nome)}" title="Etiquetas deste contato">🏷</button>
           <button class="btn btn-ghost btn-sm" data-imp="${ct.id}" data-nome="${esc(nome)}" title="Trazer conversa antiga do WhatsApp">⤵</button>
         </div>
       </div></div>`;
     }).join('')
-    + (data.length>=60?`<div class="it-body" style="opacity:.7">Mostrando os 60 primeiros. Use a busca para achar o resto — são ${ATD.totalContatos||'centenas'} no total.</div>`:'');
+    + (!ATD.etq&&data.length>=60?`<div class="it-body" style="opacity:.7">Mostrando os 60 primeiros. Use a busca para achar o resto — são ${ATD.totalContatos||'centenas'} no total.</div>`:'');
   }
 
   const inp=$('#atd_busca');
@@ -3332,9 +3344,56 @@ async function atdContatos(busca){
   lista.querySelectorAll('[data-ct]').forEach(b=>b.onclick=ev=>{
     ev.stopPropagation(); atdAbrirPessoa(b.dataset.ct);
   });
+  lista.querySelectorAll('[data-marcar]').forEach(b=>b.onclick=ev=>{
+    ev.stopPropagation();
+    const ct=data.find(x=>x.id===b.dataset.marcar);
+    atdMarcar(ct.id, b.dataset.nome, etiquetas, (ct.marcas||[]).map(m=>m.etiqueta_id));
+  });
   lista.querySelectorAll('[data-imp]').forEach(b=>b.onclick=ev=>{
     ev.stopPropagation(); atdImportar(b.dataset.imp, b.dataset.nome);
   });
+}
+
+/* ------------------------------------------------------------------ ETIQUETAS
+   Um público que se repete ("Avisos") escolhido de uma vez na programada. */
+async function atdEtiquetas(){
+  const {data,error} = await sb.from('etiquetas').select('id,nome,quem:contato_etiquetas(count)').order('nome');
+  if(error){ toast('Não consegui ler as etiquetas: '+error.message,'err'); return []; }
+  return (data||[]).map(e=>({id:e.id, nome:e.nome, total:(e.quem&&e.quem[0]&&e.quem[0].count)||0}));
+}
+
+function atdMarcar(contatoId, nome, etiquetas, tem){
+  openModal(`<div class="modal-h"><h3>🏷 Etiquetas</h3></div>
+    <div class="modal-b"><b>${esc(nome)}</b>
+    <div style="margin:12px 0">${etiquetas.map(e=>`<label style="display:flex;gap:9px;align-items:center;padding:7px 0;cursor:pointer">
+      <input type="checkbox" value="${e.id}" ${tem.includes(e.id)?'checked':''} style="width:auto"> ${esc(e.nome)}</label>`).join('')
+      ||'<div class="it-body">Nenhuma etiqueta criada ainda.</div>'}</div>
+    <input id="etq_nova" maxlength="40" placeholder="Criar outra etiqueta (opcional)"
+      style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit"></div>
+    <div class="modal-f">
+      <button class="btn btn-ghost btn-sm" onclick="closeModal()">Cancelar</button>
+      <button class="btn btn-gold btn-sm" id="etq_ok">Salvar</button></div>`);
+  $('#etq_ok').onclick=async()=>{
+    const b=$('#etq_ok'); b.disabled=true;
+    const falhou=e=>{ b.disabled=false; toast('Não salvou: '+(e.code==='23505'?'já existe uma etiqueta com esse nome':e.message),'err'); };
+    const quer=[...document.querySelectorAll('#modalBg input[type=checkbox]:checked')].map(x=>x.value);
+    const nova=$('#etq_nova').value.trim();
+    if(nova){
+      const {data,error}=await sb.from('etiquetas').insert({nome:nova}).select('id').single();
+      if(error) return falhou(error);
+      quer.push(data.id);
+    }
+    const por=quer.filter(x=>!tem.includes(x)), tirar=tem.filter(x=>!quer.includes(x));
+    if(por.length){
+      const {error}=await sb.from('contato_etiquetas').insert(por.map(x=>({contato_id:contatoId,etiqueta_id:x})));
+      if(error) return falhou(error);
+    }
+    if(tirar.length){
+      const {error}=await sb.from('contato_etiquetas').delete().eq('contato_id',contatoId).in('etiqueta_id',tirar);
+      if(error) return falhou(error);
+    }
+    closeModal(); toast('Etiquetas salvas','ok'); atdContatos();
+  };
 }
 
 /* Abre a conversa de uma pessoa: a mais recente que existir, e a tela já
@@ -3661,8 +3720,8 @@ async function atdMover(id, de, para){
    Era o que a gestão usava na outra ferramenta e não existia aqui.
 
    Uma linha por destinatário, agrupadas por lote: o painel precisa dizer quem
-   recebeu e quem falhou, não só "a campanha saiu". Grupo nunca entra — um
-   lembrete de honorário no grupo do cliente é lido por todo mundo ali. */
+   recebeu e quem falhou, não só "a campanha saiu". Grupo só entra por
+   etiqueta — um lembrete de honorário no grupo é lido por todo mundo ali. */
 async function atdAgendadas(editarLote){
   const alvo=$('#atd_corpo'); if(!alvo) return;
   loadingCard(alvo);
@@ -3709,6 +3768,7 @@ async function atdAgendadas(editarLote){
         <input id="ag_nome" placeholder="Nome deste envio (opcional)"
           style="flex:1;min-width:160px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
       </div>
+      <div id="ag_etiquetas" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px"></div>
       <input id="ag_busca" placeholder="Procurar quem vai receber…"
         style="width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:transparent;color:inherit;font:inherit">
       <div id="ag_achados" style="max-height:210px;overflow:auto;margin-top:8px"></div>
@@ -3745,13 +3805,36 @@ async function atdAgendadas(editarLote){
   // ------- escolher quem recebe -------
   const escolhidos=edita?edita.quem.slice():[];
   const pinta=()=>{ $('#ag_escolhidos').innerHTML = escolhidos.length
-    ? escolhidos.map(c=>`<span class="chip" data-tira="${c.id}" style="cursor:pointer">${esc(c.nome)} ✕</span>`).join('')
+    ? `<div style="width:100%"><b>${escolhidos.length} vão receber.</b> Toque num nome para tirar.${escolhidos.length>20
+        ?` Saem 20 a cada 5 minutos: cerca de ${Math.ceil(escolhidos.length/20)*5} min no total.`:''}
+        <button class="btn btn-ghost btn-sm" id="ag_limpa">Tirar todos</button></div>`+escolhidos.map(c=>`<span class="chip" data-tira="${c.id}" style="cursor:pointer">${esc(c.nome)} ✕</span>`).join('')
     : 'Ninguém escolhido ainda.';
     $('#ag_escolhidos').querySelectorAll('[data-tira]').forEach(el=>el.onclick=()=>{
       const i=escolhidos.findIndex(x=>x.id===el.dataset.tira); if(i>=0) escolhidos.splice(i,1); pinta();
     });
+    if($('#ag_limpa')) $('#ag_limpa').onclick=()=>{ escolhidos.length=0; pinta(); };
   };
   pinta();
+  atdEtiquetas().then(ets=>{
+    const cx=$('#ag_etiquetas'); if(!cx) return;
+    cx.innerHTML=ets.filter(e=>e.total).map(e=>`<button class="btn btn-ghost btn-sm" data-etq="${e.id}">🏷 ${esc(e.nome)} (${e.total})</button>`).join('');
+    cx.querySelectorAll('[data-etq]').forEach(b=>b.onclick=async()=>{
+      b.disabled=true;
+      const {data:cs,error} = await sb.from('contatos')
+        .select('id,nome,nome_perfil,wa_id,eh_grupo,filtro:contato_etiquetas!inner(etiqueta_id)')
+        .eq('filtro.etiqueta_id',b.dataset.etq).order('nome').limit(1000);
+      b.disabled=false;
+      if(error) return toast('Não consegui abrir a etiqueta: '+error.message,'err');
+      // O mesmo grupo pode ter dois contatos (com e sem "-group"): recebe um só.
+      const grupos=new Set();
+      cs.forEach(c=>{
+        const chave=c.wa_id.replace(/-group$/,'');
+        if(c.eh_grupo){ if(grupos.has(chave)) return; grupos.add(chave); }
+        if(!escolhidos.some(x=>x.id===c.id)) escolhidos.push({id:c.id,nome:(c.eh_grupo?'👥 ':'')+(c.nome||c.nome_perfil||c.wa_id)});
+      });
+      pinta();
+    });
+  });
   if(edita){
     const d=new Date(edita.quando);
     $('#ag_txt').value=edita.texto; $('#ag_txt').rows=8;
@@ -3773,7 +3856,7 @@ async function atdAgendadas(editarLote){
         .eq('eh_grupo',false).limit(25);
       $('#ag_achados').innerHTML=(cs||[]).map(c=>`<div class="item" data-add="${c.id}" style="cursor:pointer;padding:7px 10px">
         <div class="it-title">${esc(c.nome||c.nome_perfil||c.wa_id)}</div></div>`).join('')
-        || '<div class="it-body">Nenhum contato (grupos não entram).</div>';
+        || '<div class="it-body">Nenhum contato (grupo só entra por etiqueta).</div>';
       $('#ag_achados').querySelectorAll('[data-add]').forEach(el=>el.onclick=()=>{
         const c=(cs||[]).find(x=>x.id===el.dataset.add); if(!c) return;
         if(!escolhidos.some(x=>x.id===c.id)) escolhidos.push({id:c.id,nome:c.nome||c.nome_perfil||c.wa_id});
@@ -4784,7 +4867,7 @@ window.closeModal=closeModal;
 // A mesma versão do CACHE no sw.js. Aba aberta há dias seguia com o código
 // antigo: agora o service worker avisa e a tela se atualiza uma vez, sozinha,
 // se não houver nada em andamento; se houver, mostra um botão.
-const APP_VERSAO='record-conecta-v85';
+const APP_VERSAO='record-conecta-v86';
 function versaoNova(){
   const ocupada = preenchendo() || Object.values(ATD.rascunhos||{}).some(Boolean) || !!ATD.gravando;
   const recarregar=()=>{ sessionStorage.setItem('rc_volta',state.view||''); location.reload(); };
